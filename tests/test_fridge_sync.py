@@ -1,11 +1,11 @@
 from datetime import date
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
-from fridge.fridge_items_view import inventory_response, inventory
+from fridge.fridge_items_view import inventory_response, inventory, home_summary
 from fridge.lots import active_lot
 
 
@@ -41,3 +41,41 @@ class SyncTests(TestCase):
         with self.assertRaises(HTTPException) as error:
             active_lot(db, 1, 7, 2)
         self.assertEqual(error.exception.status_code, 409)
+
+    def test_summary_without_house_never_queries_stock(self):
+        db = MagicMock()
+        response = Response()
+        result = home_summary(response, SimpleNamespace(house_id=None), db)
+        self.assertEqual(result.products, 0)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        db.query.assert_not_called()
+
+    @patch("fridge.fridge_items_view.pending")
+    def test_summary_counts_only_suggested_lists(self, pending):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+
+        user = SimpleNamespace(house_id=3)
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        db = Session(engine)
+        self.addCleanup(db.close)
+        db.connection = MagicMock()
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE products (id INTEGER, name TEXT)")
+            conn.exec_driver_sql("INSERT INTO products VALUES (1,'Lait'),(2,'Yaourt'),(3,'Beurre')")
+            conn.exec_driver_sql("CREATE TABLE fridges (id INTEGER, house_id INTEGER)")
+            conn.exec_driver_sql("CREATE TABLE fridge_items (fridge_id INTEGER, product_id INTEGER, "
+                                 "tracking_mode TEXT, expiration_date DATE, archived_at TEXT)")
+            conn.exec_driver_sql("INSERT INTO fridges VALUES (1,3),(2,3),(3,4)")
+            conn.exec_driver_sql("""INSERT INTO fridge_items VALUES
+                (1,1,'unit','2026-12-22',NULL),(1,1,'unit','2026-12-24',NULL),
+                (1,2,'unit','2026-12-26',NULL),(1,2,'visual','2026-12-23',NULL),
+                (1,3,'unit',NULL,NULL),(1,3,'unit','2026-12-20','archived'),
+                (3,1,'unit','2026-12-20',NULL)""")
+        pending.return_value = [{"suggest": True}, {"suggest": False}]
+        result = home_summary(Response(), user, db, date(2026, 12, 23))
+        pending.assert_called_once_with(db, user)
+        self.assertEqual(result.model_dump(), dict(house_id=3, fridges=2, products=4,
+                                                  soon=2, expired=1, pending_lists=1,
+                                                  soon_names=("Yaourt",), expired_names=("Lait",)))
