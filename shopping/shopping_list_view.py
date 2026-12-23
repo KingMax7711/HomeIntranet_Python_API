@@ -61,6 +61,7 @@ class ProductBase(BaseModel):
     name: str
     comment: str | None = None
     category: str | None = None
+    fridge_product: bool
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -309,4 +310,47 @@ async def get_last_shopping_list_recap(db: db_dependency, current_user: Users = 
         total=current_total,
         created_at=shopping_list.created_at,
         status=shopping_list.status
+    )
+
+class ShoppingListItemForFridge(BaseModel):
+    id: int
+    product_id: int
+    product_name: str
+    quantity: int
+class ShoppingListViewForFridge(BaseModel):
+    id: int
+    closed_at: datetime | None = None
+    items: List[ShoppingListItemForFridge]
+
+@router.get("/last_shopping_list/recap_for_fridge", response_model=ShoppingListViewForFridge)
+async def get_last_shopping_list_recap_for_fridge(db: db_dependency, current_user: Users = Depends(get_current_user)):
+    shopping_list = db.query(ShoppingList).filter(
+        ShoppingList.house_id == current_user.house_id,
+        ShoppingList.status == "completed"
+    ).order_by(ShoppingList.closed_at.desc().nullslast(), ShoppingList.id.desc()).first()
+    if shopping_list is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No completed shopping list found for this house")
+
+    rows = (
+        db.query(ShoppingListItem, Product)
+        .join(Product, Product.id == ShoppingListItem.product_id)
+        .filter(
+            ShoppingListItem.shopping_list_id == shopping_list.id,
+            ShoppingListItem.status == "found",
+            Product.fridge_product.is_(True),
+        )
+        .order_by(ShoppingListItem.id)
+        .all()
+    )
+    items_for_fridge = [
+        ShoppingListItemForFridge(
+            id=item.id, product_id=product.id, product_name=product.name, quantity=item.quantity
+        )
+        for item, product in rows
+    ]
+
+    return ShoppingListViewForFridge(
+        id=shopping_list.id,
+        closed_at=shopping_list.closed_at,
+        items=items_for_fridge
     )

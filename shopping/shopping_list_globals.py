@@ -50,6 +50,7 @@ class productBase(BaseModel):
     default_price: float | None = None
     comment: str | None = None
     category_id: int | category | None = None
+    fridge_product: bool
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -66,6 +67,7 @@ class ProductInline(BaseModel):
     default_price: float | None = None
     comment: str | None = None
     category_id: int | CategoryInline | None = None
+    fridge_product: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -131,12 +133,13 @@ def _resolve_or_create_category_id(db: Session, payload: int | CategoryInline | 
         return existing.id  # type: ignore
 
     new_category = Category(name=normalized)
-    db.add(new_category)
     try:
-        db.flush()
+        # Keep previous writes in the outer transaction on a concurrent insert.
+        with db.begin_nested():
+            db.add(new_category)
+            db.flush()
         return new_category.id  # type: ignore
     except IntegrityError:
-        db.rollback()
         existing_after = db.query(Category).filter(Category.name == normalized).first()
         if existing_after is not None:
             return existing_after.id  # type: ignore
@@ -174,13 +177,15 @@ def _resolve_or_create_product_id(db: Session, payload: int | ProductInline) -> 
         default_price=payload.default_price,
         comment=payload.comment,
         category_id=category_id,
+        fridge_product=payload.fridge_product
     )
-    db.add(new_product)
     try:
-        db.flush()
+        # Keep previous writes in the outer transaction on a concurrent insert.
+        with db.begin_nested():
+            db.add(new_product)
+            db.flush()
         return new_product.id  # type: ignore
     except IntegrityError:
-        db.rollback()
         existing_after = db.query(Product).filter(Product.name == normalized_name, Product.category_id == category_id).first()
         if existing_after is not None:
             return existing_after.id  # type: ignore
@@ -215,7 +220,7 @@ async def register_article(article: articleRegister, db: db_dependency, current_
     if article.quantity <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quantity must be > 0")
 
-    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == article.shopping_list, ShoppingList.house_id == current_user.house_id, ShoppingList.status.in_(["preparation", "in_progress"])).first()
+    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == article.shopping_list, ShoppingList.house_id == current_user.house_id, ShoppingList.status.in_(["preparation", "in_progress"])).with_for_update().first()
     if not shopping_list:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active shopping list not found for the user's house")
 
@@ -279,6 +284,7 @@ class ProductUpdateCustom(BaseModel):
     default_price: float | None = None
     comment: str | None = None
     category_id: int | CategoryInline | None = None
+    fridge_product: bool | None = None
 
 @router.post("/update_product_custom", response_model=productBase)
 async def update_products_custom(products: ProductUpdateCustom, db: db_dependency, current_user: Users = Depends(get_current_user)):
@@ -299,6 +305,8 @@ async def update_products_custom(products: ProductUpdateCustom, db: db_dependenc
         elif products.category_id is not None:
             category = _resolve_or_create_category_id(db, products.category_id)
             product_db.category_id = category # type: ignore
+        if products.fridge_product is not None:
+            product_db.fridge_product = products.fridge_product # type: ignore
         affected_rows = db.query(ShoppingListItem.shopping_list_id).filter(ShoppingListItem.product_id == product_id).distinct().all()
         for shopping_list_id, in affected_rows:
             increment_current_list_version(db, shopping_list_id=shopping_list_id)
