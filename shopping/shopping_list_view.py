@@ -327,24 +327,27 @@ async def get_last_shopping_list_recap_for_fridge(db: db_dependency, current_use
     shopping_list = db.query(ShoppingList).filter(
         ShoppingList.house_id == current_user.house_id,
         ShoppingList.status == "completed"
-    ).order_by(ShoppingList.created_at.desc()).first()
+    ).order_by(ShoppingList.closed_at.desc().nullslast(), ShoppingList.id.desc()).first()
     if shopping_list is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No completed shopping list found for this house")
 
-    items = db.query(ShoppingListItem).filter(ShoppingListItem.shopping_list_id == shopping_list.id).all()
-    items_for_fridge = []
-    for item in items:
-        product = None
-        if item.product_id is not None:
-            product = db.query(Product).filter(Product.id == item.product_id).first()
-
-        if product.fridge_product:  # type: ignore
-            items_for_fridge.append(ShoppingListItemForFridge(
-                id=item.id,
-                product_id=product.id if product else None,
-                product_name=product.name if product else None,
-                quantity=item.quantity
-            ))
+    rows = (
+        db.query(ShoppingListItem, Product)
+        .join(Product, Product.id == ShoppingListItem.product_id)
+        .filter(
+            ShoppingListItem.shopping_list_id == shopping_list.id,
+            ShoppingListItem.status == "found",
+            Product.fridge_product.is_(True),
+        )
+        .order_by(ShoppingListItem.id)
+        .all()
+    )
+    items_for_fridge = [
+        ShoppingListItemForFridge(
+            id=item.id, product_id=product.id, product_name=product.name, quantity=item.quantity
+        )
+        for item, product in rows
+    ]
 
     return ShoppingListViewForFridge(
         id=shopping_list.id,

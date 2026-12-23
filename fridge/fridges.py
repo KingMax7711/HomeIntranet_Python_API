@@ -1,11 +1,10 @@
-from datetime import date
+from shopping.preparation import lock_house
 from fastapi import APIRouter, HTTPException, Depends, status, Request
-from sqlalchemy import Date
 from database import SessionLocal
 from sqlalchemy.orm import Session
-from models import House, Users, Fridge, FridgeItem
-from typing import List, Annotated
-from pydantic import BaseModel, ConfigDict
+from models import Users, Fridge, FridgeItem
+from typing import Annotated
+from pydantic import BaseModel, StringConstraints
 from auth import get_current_user
 
 def connection_required(current_user: Annotated[Users, Depends(get_current_user)]):
@@ -34,41 +33,24 @@ class FridgeBase(BaseModel):
     name: str
     main: bool
 
-class FridgeDetailed(FridgeBase):
-    id: int
-    house_id: int
-    house_name: str
-    name: str
-    main: bool
-
 class FridgeCreate(BaseModel):
-    name: str
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     main: bool = False
 
-# ??? Déplacé dans fridge_items_view.py pour éviter les duplications
-# @router.get("/my_fridges", response_model=list[FridgeDetailed])
-# async def get_fridges(db: db_dependency, current_user: Users = Depends(get_current_user)):
-#     result = []
-#     fridges = db.query(Fridge).filter(Fridge.house_id == current_user.house_id).all()
-#     for fridge in fridges:
-#         house = db.query(House).filter(House.id == fridge.house_id).first()
-#         result.append(FridgeDetailed(
-#             id=fridge.id, #type: ignore
-#             house_id=fridge.house_id, #type: ignore
-#             house_name=house.name if house else None, #type: ignore
-#             name=fridge.name, #type: ignore
-#             main=fridge.main #type: ignore
-#         ))
-#     return result
+
+def clear_main(db, house_id):
+    db.query(Fridge).filter(Fridge.house_id == house_id, Fridge.main.is_(True)).update(
+        {Fridge.main: False}, synchronize_session="fetch"
+    )
+
 
 @router.post("/create", response_model=FridgeBase)
 async def create_fridge(fridge: FridgeCreate, db: db_dependency, current_user: Users = Depends(get_current_user)):
     if not current_user.house_id: #type: ignore
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="User is not in a house")
+    lock_house(db, current_user.house_id)
     if fridge.main:
-        existing_main_fridge = db.query(Fridge).filter(Fridge.house_id == current_user.house_id, Fridge.main == True).first()
-        if existing_main_fridge:
-            existing_main_fridge.main = False # type: ignore
+        clear_main(db, current_user.house_id)
 
     new_fridge = Fridge(
         house_id=current_user.house_id,
@@ -82,14 +64,14 @@ async def create_fridge(fridge: FridgeCreate, db: db_dependency, current_user: U
 
 @router.post("/update/{fridge_id}", response_model=FridgeBase)
 async def update_fridge(fridge_id: int, fridge_update: FridgeCreate, db: db_dependency, current_user: Users = Depends(get_current_user)):
-    fridge = db.query(Fridge).filter(Fridge.id == fridge_id, Fridge.house_id == current_user.house_id).first()
+    lock_house(db, current_user.house_id)
+    fridge = (db.query(Fridge).filter(Fridge.id == fridge_id, Fridge.house_id == current_user.house_id)
+              .with_for_update().first())
     if not fridge:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fridge not found")
 
     if fridge_update.main:
-        existing_main_fridge = db.query(Fridge).filter(Fridge.house_id == current_user.house_id, Fridge.main == True).first()
-        if existing_main_fridge and existing_main_fridge.id != fridge_id: # type: ignore
-            existing_main_fridge.main = False # type: ignore
+        clear_main(db, current_user.house_id)
 
     fridge.name = fridge_update.name # type: ignore
     fridge.main = fridge_update.main # type: ignore
@@ -99,18 +81,19 @@ async def update_fridge(fridge_id: int, fridge_update: FridgeCreate, db: db_depe
 
 @router.delete("/delete/{fridge_id}")
 async def delete_fridge(fridge_id: int, db: db_dependency, current_user: Users = Depends(get_current_user)):
-    fridge = db.query(Fridge).filter(Fridge.id == fridge_id, Fridge.house_id == current_user.house_id).first()
-    #! In the future, we need to delete all products linked to this fridge !
-    #* Normalement c'est fait !
+    lock_house(db, current_user.house_id)
+    fridge = (db.query(Fridge).filter(Fridge.id == fridge_id, Fridge.house_id == current_user.house_id)
+              .with_for_update().first())
     if not fridge:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Fridge not found")
     
-    fridge_items = db.query(FridgeItem).filter(FridgeItem.fridge_id == fridge_id).all()
-    if fridge_items:
-        for item in fridge_items:
-            db.delete(item)
-        db.commit()
-        db.refresh(fridge)
+    # Recheck under lock: another member may have stocked the fridge since the dialog opened.
+    items = db.query(FridgeItem).filter(FridgeItem.fridge_id == fridge_id).with_for_update().all()
+    if any(item.archived_at is None for item in items):
+        raise HTTPException(409, "Déplace ou retire les produits avant de supprimer ce frigo.")
+    for item in items:
+        db.delete(item)
+    db.flush()
 
     db.delete(fridge)
     db.commit()

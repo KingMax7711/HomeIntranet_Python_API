@@ -133,12 +133,13 @@ def _resolve_or_create_category_id(db: Session, payload: int | CategoryInline | 
         return existing.id  # type: ignore
 
     new_category = Category(name=normalized)
-    db.add(new_category)
     try:
-        db.flush()
+        # Keep previous writes in the outer transaction on a concurrent insert.
+        with db.begin_nested():
+            db.add(new_category)
+            db.flush()
         return new_category.id  # type: ignore
     except IntegrityError:
-        db.rollback()
         existing_after = db.query(Category).filter(Category.name == normalized).first()
         if existing_after is not None:
             return existing_after.id  # type: ignore
@@ -178,12 +179,13 @@ def _resolve_or_create_product_id(db: Session, payload: int | ProductInline) -> 
         category_id=category_id,
         fridge_product=payload.fridge_product
     )
-    db.add(new_product)
     try:
-        db.flush()
+        # Keep previous writes in the outer transaction on a concurrent insert.
+        with db.begin_nested():
+            db.add(new_product)
+            db.flush()
         return new_product.id  # type: ignore
     except IntegrityError:
-        db.rollback()
         existing_after = db.query(Product).filter(Product.name == normalized_name, Product.category_id == category_id).first()
         if existing_after is not None:
             return existing_after.id  # type: ignore
@@ -218,7 +220,7 @@ async def register_article(article: articleRegister, db: db_dependency, current_
     if article.quantity <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quantity must be > 0")
 
-    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == article.shopping_list, ShoppingList.house_id == current_user.house_id, ShoppingList.status.in_(["preparation", "in_progress"])).first()
+    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == article.shopping_list, ShoppingList.house_id == current_user.house_id, ShoppingList.status.in_(["preparation", "in_progress"])).with_for_update().first()
     if not shopping_list:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active shopping list not found for the user's house")
 

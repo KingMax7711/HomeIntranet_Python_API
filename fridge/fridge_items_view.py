@@ -1,10 +1,15 @@
+from hashlib import sha256
+from fastapi import Response
+from fastapi.responses import JSONResponse
+from fridge.fridge_imports import pending
+from fridge.lots import LotFields
 from datetime import date
 from click import command
 from fastapi import APIRouter, HTTPException, Depends, status, Request
 from sqlalchemy import Date
 from database import SessionLocal
 from sqlalchemy.orm import Session
-from models import House, Users, Fridge, FridgeItem, Product, Category
+from models import House, Users, Fridge, FridgeItem, Product, Category, FridgeMovement
 from typing import List, Annotated
 from pydantic import BaseModel, ConfigDict
 from auth import get_current_user
@@ -36,15 +41,31 @@ class ProductDetailed(BaseModel):
     category_id: int | None = None
     category_name: str | None = None
 
-class FridgeItemDetailed(BaseModel):
+class FridgeItemDetailed(LotFields):
+    consume_first: bool = False
     id: int 
     product: ProductDetailed
     fridge_id: int
     quantity: int
-    added_at: date | None = None
     expiration_date: date | None = None
     source: str | None = None
     comment: str | None = None
+
+def first_lots(items, today: date) -> set[int]:
+    """First eligible lot per product/mode in one fridge. Exclude overdue lots."""
+    def priority(item):
+        return (
+            item.expiration_date is None, item.expiration_date or date.max,
+            item.consumption_state == "full",
+            item.added_at is None, item.added_at, item.id,
+        )
+
+    selected = {}
+    for item in sorted(items, key=priority):
+        if item.expiration_date is None or item.expiration_date >= today:
+            selected.setdefault((item.product_id, item.tracking_mode), item.id)
+    return set(selected.values())
+
 
 class FridgeItemLite(BaseModel):
     id: int
@@ -74,7 +95,7 @@ async def get_my_fridges_recap(
     fridges = db.query(Fridge).filter(Fridge.house_id == current_user.house_id).all()
     fridge_recaps = []
     for fridge in fridges:
-        number_of_items = db.query(FridgeItem).filter(FridgeItem.fridge_id == fridge.id).count()
+        number_of_items = db.query(FridgeItem).filter(FridgeItem.fridge_id == fridge.id, FridgeItem.archived_at.is_(None)).count()
         fridge_recap = FridgeRecap(
             fridge_id=fridge.id, #type: ignore
             fridge_name=fridge.name, #type: ignore
@@ -96,9 +117,10 @@ async def get_fridge_detailed(
     if fridge.house_id != current_user.house_id: #type: ignore
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not enough permissions")
 
-    items = db.query(FridgeItem).filter(FridgeItem.fridge_id == fridge.id).all()
+    items = db.query(FridgeItem).filter(FridgeItem.fridge_id == fridge.id, FridgeItem.archived_at.is_(None)).all()
     house = db.query(House).filter(House.id == fridge.house_id).first() if fridge.house_id else None #type: ignore
     fridge_items = []
+    first_ids = first_lots(items, date.today())
     for item in items:
         product = db.query(Product).filter(Product.id == item.product_id).first()
         category = db.query(Category).filter(Category.id == product.category_id).first() if product and product.category_id else None #type: ignore
@@ -112,6 +134,10 @@ async def get_fridge_detailed(
                 category_name=category.name if category else None #type: ignore
             ),
             fridge_id=item.fridge_id, #type: ignore
+            consume_first=item.id in first_ids,
+            tracking_mode=item.tracking_mode,
+            consumption_state=item.consumption_state,
+            version=item.version,
             quantity=item.quantity, #type: ignore
             added_at=item.added_at, #type: ignore
             expiration_date=item.expiration_date, #type: ignore
@@ -128,3 +154,77 @@ async def get_fridge_detailed(
         main=fridge.main, #type: ignore
         items=fridge_items
     )
+
+
+def stock_origins(db: Session, house_id, lot_ids):
+    """First snapshot per active lot, including the pre-change stock for legacy lots."""
+    if not lot_ids:
+        return {}
+    m = FridgeMovement
+    rows = (db.query(m.fridge_item_id, m.action, m.previous_state["quantity"].as_integer(),
+                     m.new_state["quantity"].as_integer())
+            .filter(m.house_id == house_id, m.fridge_item_id.in_(lot_ids))
+            .distinct(m.fridge_item_id).order_by(m.fridge_item_id, m.id).all())
+    return {key: (before or after, action in ("add", "import"))
+            for key, action, before, after in rows}
+
+
+def inventory(db: Session, current_user: Users):
+    house_id = current_user.house_id
+    if house_id is None:
+        return {"house_id": None, "fridges": [], "pending": []}
+    # One ordered join also returns empty fridges. Keep the payload stable for ETags.
+    rows = (db.query(Fridge, FridgeItem, Product.name)
+            .outerjoin(FridgeItem, (FridgeItem.fridge_id == Fridge.id)
+                       & FridgeItem.archived_at.is_(None))
+            .outerjoin(Product, Product.id == FridgeItem.product_id)
+            .filter(Fridge.house_id == house_id)
+            .order_by(Fridge.main.desc(), Fridge.id, FridgeItem.id).all())
+    groups = {}
+    for fridge, lot, name in rows:
+        if fridge.id not in groups:
+            groups[fridge.id] = (fridge, [])
+        if lot is not None:
+            groups[fridge.id][1].append((lot, name))
+    origins = stock_origins(db, house_id, [lot.id for _, lot, _ in rows
+                                           if lot is not None and lot.tracking_mode == "unit"])
+    today = date.today()
+    result = []
+    for fridge, entries in groups.values():
+        priority = first_lots([lot for lot, _ in entries], today)
+        items = [
+            dict(id=lot.id, product_id=lot.product_id, product_name=name or "Produit",
+                 fridge_id=fridge.id, quantity=lot.quantity, version=lot.version,
+                 added_at=lot.added_at.date() if lot.added_at else None,
+                 expiration_date=lot.expiration_date, comment=lot.comment,
+                 tracking_mode=lot.tracking_mode, consumption_state=lot.consumption_state,
+                 initial_quantity=origins.get(lot.id, (lot.quantity, False))[0],
+                 origin_recorded=origins.get(lot.id, (lot.quantity, False))[1],
+                 consume_first=lot.id in priority)
+            for lot, name in entries
+        ]
+        result.append(dict(fridge_id=fridge.id, fridge_name=fridge.name or "Frigo",
+                           fridge_main=fridge.main, number_of_items=len(items), items=items))
+    return {"house_id": house_id, "fridges": result, "pending": pending(db, current_user)}
+
+
+def inventory_response(payload, if_none_match):
+    from fastapi.encoders import jsonable_encoder
+
+    response = JSONResponse(jsonable_encoder(payload))
+    tag = '"' + sha256(response.body).hexdigest() + '"'
+    headers = {"ETag": tag, "Cache-Control": "private, no-store", "Vary": "Authorization"}
+    if any(value.strip().removeprefix("W/") in (tag, "*")
+           for value in (if_none_match or "").split(",")):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return response
+
+
+@router.get("/synchronize")
+def synchronize(request: Request, current_user: Users = Depends(get_current_user),
+                db: Session = Depends(get_db)):
+    # Read stock and outstanding purchases from the same PostgreSQL snapshot.
+    db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    payload = inventory(db, current_user)
+    return inventory_response(payload, request.headers.get("if-none-match"))
