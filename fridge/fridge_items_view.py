@@ -3,10 +3,10 @@ from fastapi import Response
 from fastapi.responses import JSONResponse
 from fridge.fridge_imports import pending
 from fridge.lots import LotFields
-from datetime import date
+from datetime import date, timedelta
 from click import command
 from fastapi import APIRouter, HTTPException, Depends, status, Request
-from sqlalchemy import Date
+from sqlalchemy import Date, func
 from database import SessionLocal
 from sqlalchemy.orm import Session
 from models import House, Users, Fridge, FridgeItem, Product, Category, FridgeMovement
@@ -206,6 +206,55 @@ def inventory(db: Session, current_user: Users):
         result.append(dict(fridge_id=fridge.id, fridge_name=fridge.name or "Frigo",
                            fridge_main=fridge.main, number_of_items=len(items), items=items))
     return {"house_id": house_id, "fridges": result, "pending": pending(db, current_user)}
+
+
+class HomeSummary(BaseModel):
+    house_id: int | None
+    fridges: int = 0
+    products: int = 0
+    soon: int = 0
+    expired: int = 0
+    pending_lists: int = 0
+    expired_names: tuple[str, ...] = ()
+    soon_names: tuple[str, ...] = ()
+
+
+@router.get("/home_summary", response_model=HomeSummary)
+def home_summary(response: Response, current_user: Users = Depends(get_current_user),
+                 db: Session = Depends(get_db), today: date | None = None):
+    response.headers["Cache-Control"] = "private, no-store"
+    house_id = current_user.house_id
+    if house_id is None:
+        return HomeSummary(house_id=None)
+    # Match the inventory cards, including their earliest dated lot and local calendar day.
+    day = today or date.today()
+    cutoff = day + timedelta(days=min(3, (date.max - day).days))
+    db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+    groups = (db.query(Fridge.id.label("fridge"), FridgeItem.product_id.label("product"),
+                       func.min(FridgeItem.expiration_date).label("expiry"))
+              .outerjoin(FridgeItem, (FridgeItem.fridge_id == Fridge.id)
+                         & FridgeItem.archived_at.is_(None))
+              .filter(Fridge.house_id == house_id)
+              .group_by(Fridge.id, FridgeItem.product_id, FridgeItem.tracking_mode).subquery())
+    counts = db.query(
+        func.count(groups.c.fridge.distinct()), func.count(groups.c.product),
+        func.count().filter(groups.c.expiry.between(day, cutoff)),
+        func.count().filter(groups.c.expiry < day),
+    ).one()
+    def preview(condition):
+        # Four distinct names let the card show three and indicate overflow.
+        rows = (db.query(Product.name).select_from(groups)
+                .join(Product, Product.id == groups.c.product)
+                .filter(condition, Product.name.isnot(None))
+                .group_by(Product.name)
+                .order_by(func.min(groups.c.expiry), Product.name).limit(4).all())
+        return tuple(name for name, in rows)
+
+    return HomeSummary(house_id=house_id, fridges=counts[0], products=counts[1],
+                       soon_names=preview(groups.c.expiry.between(day, cutoff)) if counts[2] else (),
+                       expired_names=preview(groups.c.expiry < day) if counts[3] else (),
+                       soon=counts[2], expired=counts[3],
+                       pending_lists=sum(row["suggest"] for row in pending(db, current_user)))
 
 
 def inventory_response(payload, if_none_match):
