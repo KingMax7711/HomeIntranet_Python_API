@@ -1,3 +1,4 @@
+from notification_events import membership
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Depends, status
@@ -118,13 +119,14 @@ async def reset_password(user_id: int, db: db_dependency):
     return ResetPasswordResponse(id=user.id, new_password=new_password) #type: ignore
 
 @router.post("/kick_user_from_house/{user_id}", response_model=str)
-async def kick_user_from_house(user_id: int, db: db_dependency):
-    user = db.query(Users).filter(Users.id == user_id).first()
+async def kick_user_from_house(user_id: int, db: db_dependency, owner: Users = Depends(connection_required)):
+    user = db.query(Users).filter(Users.id == user_id).with_for_update().first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     house = db.query(House).filter(House.id == user.house_id).first()
     if house is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This user is not in a house")
+    membership(db, user, joined=False, moderator_id=owner.id)
     user.house_id = None #type: ignore
     db.commit()
     db.refresh(user)

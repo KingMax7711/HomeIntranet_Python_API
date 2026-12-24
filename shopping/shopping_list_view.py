@@ -264,11 +264,13 @@ async def synchronize_current_shopping_list_view(db: db_dependency, response: Re
     if shopping_list is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No current shopping list found for this house")
     
-    current_etag = f'"{shopping_list.version}"'  # type: ignore
+    # Deux listes successives peuvent avoir le même numéro de version.
+    current_etag = f'"shopping-{shopping_list.id}-{shopping_list.version}-{shopping_list.status}"'
+    response.headers["Cache-Control"] = "private, no-cache"
 
     # Standard HTTP: If-None-Match
     if if_none_match is not None and _if_none_match_matches(if_none_match, current_etag):
-        raise HTTPException(status_code=status.HTTP_304_NOT_MODIFIED, detail="Shopping list has not been modified since the provided ETag", headers={"ETag": current_etag})
+        raise HTTPException(status_code=status.HTTP_304_NOT_MODIFIED, detail="Shopping list has not been modified since the provided ETag", headers={"ETag": current_etag, "Cache-Control": "private, no-cache"})
 
     response.headers["ETag"] = current_etag
     return await get_current_shopping_list_view(db, current_user)

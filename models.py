@@ -1,5 +1,5 @@
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy import CheckConstraint, UniqueConstraint, Boolean, Column, Float, ForeignKey, Integer, BigInteger, Index, Null, String, Date, DateTime, func, null, text
+from sqlalchemy import CheckConstraint, UniqueConstraint, Boolean, Column, Float, ForeignKey, Integer, BigInteger, Index, Null, String, Date, DateTime, Time, func, null, text
 from database import Base
 
 class Users(Base):
@@ -197,3 +197,76 @@ class FridgeMovement(Base):
     new_state = Column(JSONB)
     reversed_movement_id = Column(Integer, ForeignKey("fridge_movements.id"))
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        Index("ix_notifications_house_created", "house_id", "created_at", "id"),
+        UniqueConstraint("house_id", "type", "event_key", name="uq_notifications_house_event"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    house_id = Column(Integer, ForeignKey("houses.id", ondelete="CASCADE"), nullable=False)
+    actor_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    module = Column(String(50), nullable=False)
+    type = Column(String(100), nullable=False)
+    event_key = Column(String, nullable=True)
+    title = Column(String, nullable=False)
+    message = Column(String, nullable=False)
+    # Destination interne et identifiants de contexte, sans URL libre.
+    target = Column(String(80), nullable=True)
+    payload = Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+
+
+class NotificationRecipient(Base):
+    __tablename__ = "notification_recipients"
+    __table_args__ = (
+        Index("ix_notification_inbox", "user_id", "dismissed_at", "notification_id"),
+    )
+
+    notification_id = Column(Integer, ForeignKey("notifications.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    read_at = Column(DateTime(timezone=True))
+    dismissed_at = Column(DateTime(timezone=True))
+
+
+class NotificationPreference(Base):
+    __tablename__ = "notification_preferences"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    type = Column(String(100), primary_key=True)
+    enabled = Column(Boolean, nullable=False, server_default="true")
+
+
+class NotificationDelivery(Base):
+    # La purge des notifications conserve la mémoire des alertes des lots actifs.
+    __tablename__ = "notification_deliveries"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    fridge_item_id = Column(Integer, ForeignKey("fridge_items.id", ondelete="CASCADE"), primary_key=True, index=True)
+    expiration_date = Column(Date, primary_key=True)
+    urgency = Column(String(40), primary_key=True)
+    delivered_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SchedulerRun(Base):
+    __tablename__ = "scheduler_runs"
+    __table_args__ = (
+        CheckConstraint("status IN ('running', 'completed', 'failed')", name="ck_scheduler_run_status"),
+    )
+
+    job_name = Column(String(100), primary_key=True)
+    run_date = Column(Date, primary_key=True)
+    status = Column(String(20), nullable=False, server_default="running")
+    started_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    finished_at = Column(DateTime(timezone=True))
+    error_code = Column(String(100))
+
+
+class NotificationSchedule(Base):
+    __tablename__ = "notification_schedules"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    digest_time = Column(Time, nullable=False, server_default="08:00:00")

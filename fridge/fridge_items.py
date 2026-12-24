@@ -1,3 +1,4 @@
+from notification_events import low_stock
 from fridge.restock import Restock, Suggestion, add_to_shopping, suggestion
 from shopping.preparation import lock_house
 from fridge.movements import record, snapshot
@@ -105,6 +106,8 @@ async def create_fridge_item(fridge_item: ManualItemCreate, db: db_dependency, c
 
 @router.post("/update/{fridge_item_id}", response_model=FridgeItemBase)
 async def update_fridge_item(fridge_item_id: int, fridge_item_update: FridgeItemUpdate, db: db_dependency, current_user: Users = Depends(get_current_user)):
+    if fridge_item_update.quantity is not None:
+        lock_house(db, current_user.house_id)
     fridge_item = active_lot(db, current_user.house_id, fridge_item_id, fridge_item_update.version)
     before = snapshot(db, fridge_item)
     if fridge_item_update.fridge_id is not None:
@@ -132,7 +135,10 @@ async def update_fridge_item(fridge_item_id: int, fridge_item_update: FridgeItem
     if "expiration_date" in fridge_item_update.model_fields_set:
         fridge_item.expiration_date = fridge_item_update.expiration_date  # type: ignore
 
-    record(db, current_user, fridge_item, "move" if before["fridge_id"] != fridge_item.fridge_id else "update", before)
+    action = "move" if before["fridge_id"] != fridge_item.fridge_id else "update"
+    movement = record(db, current_user, fridge_item, action, before)
+    if movement and movement.quantity_delta < 0:
+        low_stock(db, current_user, movement)
     db.commit()
     db.refresh(fridge_item)
     return fridge_item
@@ -155,9 +161,11 @@ async def move_fridge_item(fridge_item_id: int, new_fridge_id: int, db: db_depen
 
 @router.delete("/{fridge_item_id}")
 async def delete_fridge_item(fridge_item_id: int, db: db_dependency, current_user: Users = Depends(get_current_user), version: int | None = None):
+    lock_house(db, current_user.house_id)
     fridge_item = active_lot(db, current_user.house_id, fridge_item_id, version)
-    record(db, current_user, fridge_item, "delete", snapshot(db, fridge_item))
+    movement = record(db, current_user, fridge_item, "delete", snapshot(db, fridge_item))
     db.delete(fridge_item)
+    low_stock(db, current_user, movement)
     db.commit()
     return {"detail": "Fridge item deleted successfully"}
 
@@ -220,6 +228,7 @@ def set_state(fridge_item_id: int, data: ChangeState, db: db_dependency,
     result = StateResult.model_validate(changed, from_attributes=True)
     if movement and data.consumption_state == "low" and before["state"] != "low":
         db.flush()
+        low_stock(db, current_user, movement)
         offer = suggestion(db, current_user.house_id, changed.product_id, almost_empty=True)
         if offer and offer.status != "existing":
             result.movement_id = movement.id
@@ -258,6 +267,7 @@ def withdraw(fridge_item_id, data, db, current_user, action):
     movement = record(db, current_user, lot, action, before)
     assert movement is not None
     db.flush()
+    low_stock(db, current_user, movement)
     result = ConsumptionResult(
         **FridgeItemBase.model_validate(lot, from_attributes=True).model_dump(),
         movement_id=movement.id,

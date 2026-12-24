@@ -1,3 +1,4 @@
+from notification_events import cancel_stock_alert
 from shopping.preparation import lock_house
 from typing import Annotated
 
@@ -64,6 +65,7 @@ def undo(movement_id: int, db: db_dependency, current_user: CurrentUser):
     lot.quantity = event.previous_state["quantity"]
     lot.archived_at = None
     record(db, current_user, lot, "undo", before, event.id)
+    cancel_stock_alert(db, event)
     result = {"fridge_id": lot.fridge_id, "quantity": lot.quantity}
     db.commit()
     return result
