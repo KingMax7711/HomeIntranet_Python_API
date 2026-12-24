@@ -1,9 +1,10 @@
+from notification_events import membership
 from datetime import date
 from fastapi import APIRouter, HTTPException, Depends, status, Request
 from sqlalchemy import Date
 from database import SessionLocal
 from sqlalchemy.orm import Session
-from models import House, Users, Fridge
+from models import House, Users
 from typing import List, Annotated
 from pydantic import BaseModel, ConfigDict
 from auth import get_current_user
@@ -116,30 +117,25 @@ async def join_house(invitation_code: str, db: db_dependency, current_user: User
     if house is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid invitation code")
     
-    db_user = db.query(Users).filter(Users.id == current_user.id).first()
+    db_user = db.query(Users).filter(Users.id == current_user.id).with_for_update().first()
     if db_user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    db_user.house_id = house.id # type: ignore
+    if db_user.house_id != house.id:
+        if db_user.house_id is not None:
+            membership(db, db_user, joined=False)
+        db_user.house_id = house.id
+        membership(db, db_user, joined=True)
     db.commit()
-    
     return {"message": f"Joined house {house.name} successfully"}
+
 
 @router.post('/leave')
 async def leave_house(db: db_dependency, current_user: Users = Depends(get_current_user)):
-    db_user = db.query(Users).filter(Users.id == current_user.id).first()
+    db_user = db.query(Users).filter(Users.id == current_user.id).with_for_update().first()
     if db_user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    
-    all_users_in_house = db.query(Users).filter(Users.house_id == db_user.house_id).all()
-    if len(all_users_in_house) == 1:
-        # If the user is the only one in the house, delete the house
-            db_user.house_id = None # type: ignore
-            linked_fridges = db.query(Fridge).filter(Fridge.house_id == db_user.house_id).all()
-            for fridge in linked_fridges:
-                db.delete(fridge)
-            db.query(House).filter(House.id == db_user.house_id).delete()
-    else:
-        db_user.house_id = None # type: ignore
+        raise HTTPException(404, "User not found")
+    if db_user.house_id is not None:
+        membership(db, db_user, joined=False)
+        db_user.house_id = None
     db.commit()
-    
     return {"message": "Left house successfully"}

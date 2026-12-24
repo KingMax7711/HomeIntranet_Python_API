@@ -1,3 +1,4 @@
+from notification_events import shopping_event
 from shopping.preparation import fresh_list, require_no_list
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, Depends, status
@@ -77,6 +78,7 @@ async def get_shopping_list(shopping_list_id: int, db: db_dependency, current_us
 async def create_shopping_list(shopping_list: ShoppingListCreate, db: db_dependency, current_user: Users = Depends(get_current_user)):
     require_no_list(db, current_user.house_id)
     db_shopping_list = fresh_list(db, current_user.house_id, shopping_list.mall_id)
+    shopping_event(db, current_user, db_shopping_list)
     db.commit()
     db.refresh(db_shopping_list)
     return db_shopping_list
@@ -134,14 +136,18 @@ async def create_shopping_list_from_old(new_shopping_list: ShoppingListCreate, o
                 created_at=datetime.now()
             )
             db.add(db_shopping_list_item)
+    shopping_event(db, current_user, db_shopping_list)
     db.commit()
     db.refresh(db_shopping_list)
     return db_shopping_list
     
 
 @router.post("/update/{shopping_list_id}", response_model=ShoppingListBase)
-async def update_shopping_list(shopping_list_id: int, shopping_list: ShoppingListCreate, db: db_dependency):
-    db_shopping_list = db.query(ShoppingList).filter(ShoppingList.id == shopping_list_id).first()
+async def update_shopping_list(shopping_list_id: int, shopping_list: ShoppingListCreate,
+                               db: db_dependency, current_user: Users = Depends(get_current_user)):
+    db_shopping_list = db.query(ShoppingList).filter(
+        ShoppingList.id == shopping_list_id, ShoppingList.house_id == current_user.house_id,
+    ).with_for_update().first()
     if db_shopping_list is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shopping list not found")
     
@@ -153,31 +159,38 @@ async def update_shopping_list(shopping_list_id: int, shopping_list: ShoppingLis
 
 @router.post("/close/{shopping_list_id}", response_model=ShoppingListBase)
 async def close_shopping_list(shopping_list_id: int, db: db_dependency, current_user: Users = Depends(get_current_user)):
-    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == shopping_list_id).first()
+    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == shopping_list_id).with_for_update().first()
     if shopping_list is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shopping list not found")
     if shopping_list.house_id != current_user.house_id: #type: ignore
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have access to this shopping list")
     
+    if shopping_list.status == "completed":
+        return shopping_list
     shopping_list.total = _compute_shopping_list_total(db, shopping_list_id) # type: ignore
     shopping_list.closed_at = datetime.now() # type: ignore
     shopping_list.status = "completed" # type: ignore
+    shopping_event(db, current_user, shopping_list)
     db.commit()
     db.refresh(shopping_list)
     return shopping_list
 
 @router.post("/set_in_progress/{shopping_list_id}", response_model=ShoppingListBase)
 async def set_in_progress_shopping_list(shopping_list_id: int, db: db_dependency, current_user: Users = Depends(get_current_user)):
-    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == shopping_list_id).first()
+    shopping_list = db.query(ShoppingList).filter(ShoppingList.id == shopping_list_id).with_for_update().first()
     if shopping_list is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shopping list not found")
     if shopping_list.house_id != current_user.house_id: #type: ignore
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have access to this shopping list")
-    if shopping_list.status != "preparation": #type: ignore
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only shopping lists in preparation can be set to in progress")
+    if shopping_list.status == "in_progress":
+        # Deux membres peuvent confirmer le démarrage de la même liste.
+        return shopping_list
+    if shopping_list.status != "preparation":
+        raise HTTPException(status_code=409, detail="Cette liste est déjà terminée.")
     
     shopping_list.status = "in_progress" # type: ignore
     increment_current_list_version(db, shopping_list_id=shopping_list_id)
+    shopping_event(db, current_user, shopping_list)
     db.commit()
     db.refresh(shopping_list)
     return shopping_list
@@ -198,7 +211,7 @@ async def close_all_current_shopping_lists(db: db_dependency, current_user: User
     shopping_lists = db.query(ShoppingList).filter(
         ShoppingList.house_id == current_user.house_id,
         ShoppingList.status.in_(["preparation", "in_progress"]),
-    ).all()  # type: ignore
+    ).order_by(ShoppingList.id).with_for_update().all()  # type: ignore
     if shopping_lists is None or len(shopping_lists) == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No current shopping list found for this house")
     
@@ -206,6 +219,7 @@ async def close_all_current_shopping_lists(db: db_dependency, current_user: User
         shopping_list.total = _compute_shopping_list_total(db, shopping_list.id) # type: ignore
         shopping_list.closed_at = datetime.now() # type: ignore
         shopping_list.status = "completed" # type: ignore
+        shopping_event(db, current_user, shopping_list)
     db.commit()
     return shopping_lists
 

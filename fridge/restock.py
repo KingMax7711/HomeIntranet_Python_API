@@ -1,3 +1,4 @@
+from notification_events import shopping_event
 from typing import Literal
 
 from fastapi import HTTPException
@@ -84,6 +85,7 @@ def add_to_shopping(db, user, data: Restock):
     if list_id is None:
         shopping = fresh_list(db, user.house_id, exclude_product=event.product_id)
         list_id = shopping.id
+        shopping_event(db, user, shopping)
     db.add(ShoppingListItem(product_id=event.product_id, shopping_list_id=list_id,
                             added_by_user_id=user.id, quantity=data.quantity, status="pending"))
     increment_current_list_version(db, shopping_list_id=list_id)
