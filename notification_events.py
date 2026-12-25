@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 
 from models import (Fridge, FridgeItem, FridgeProductPreference, Notification,
-                    NotificationRecipient, Product, ShoppingListItem, Users)
+                    NotificationRecipient, Product, PushDelivery, ShoppingListItem, Users)
 from notification_service import publish
 
 
@@ -87,6 +87,10 @@ def cancel_stock_alert(db, event):
              message="Le stock a été rétabli après cette alerte.",
              target="fridge.home", payload={}).returning(Notification.id))
     if alert_id is not None:
+        db.execute(update(PushDelivery).where(
+            PushDelivery.notification_id == alert_id,
+            PushDelivery.status.in_(("pending", "sending")),
+        ).values(status="cancelled", lease_until=None, error_code="STOCK_RESTORED"))
         db.execute(update(NotificationRecipient).where(
             NotificationRecipient.notification_id == alert_id,
             NotificationRecipient.read_at.is_(None),

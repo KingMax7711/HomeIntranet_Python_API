@@ -1,9 +1,14 @@
-"""Notifications internes. L'appelant gère la transaction et fournit les identités authentifiées."""
+"""Notifications internes et push. L'appelant gère la transaction et les identités authentifiées."""
 from datetime import timedelta
 
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
+
+from log import api_log
+from notification_policy import PUSH_TTL, push_enabled
+from push_queue import enqueue
 
 from models import (
     Fridge, FridgeItem, Notification, NotificationPreference as Preference,
@@ -85,7 +90,8 @@ def _destination(db, house_id, kind, ids):
 
 
 def publish(db: Session, *, house_id: int, kind: str, title: str, message: str,
-            event_key: str, actor_id=None, recipient_ids=None, resource_ids=(), history=False) -> int | None:
+            event_key: str, actor_id=None, recipient_ids=None, resource_ids=(), history=False,
+            internal=True, push=True) -> int | None:
     """Réserver une clé stable par événement du foyer, ou par destinataire pour un résumé privé."""
     if not _positive(house_id) or not all(isinstance(s, str) and s.strip()
                                          for s in (title, message, event_key)):
@@ -105,18 +111,35 @@ def publish(db: Session, *, house_id: int, kind: str, title: str, message: str,
     requested = list(members) if recipient_ids is None else list(recipient_ids)
     if any(not _positive(uid) or uid not in members for uid in requested):
         raise ValueError("Destinataire hors foyer")
-    recipients = {uid for uid in requested if uid != actor_id and (members[uid] if members[uid] is not None else PREFERENCE_DEFAULTS[kind])}
-    if not recipients:
+    audience = set(requested) - {actor_id}
+    recipients = {uid for uid in audience if internal and (
+        members[uid] if members[uid] is not None else PREFERENCE_DEFAULTS[kind]
+    )}
+    queue_push = push and push_enabled() and kind in PUSH_TTL
+    if not audience or not (recipients or queue_push):
         return None
     notification_id = db.scalar(pg_insert(Notification).values(
         house_id=house_id, actor_id=actor_id, module=kind.split(".")[0], type=kind,
         title=title.strip(), message=message.strip(), event_key=event_key,
         target=target, payload=payload,
     ).on_conflict_do_nothing(constraint="uq_notifications_house_event").returning(Notification.id))
-    if notification_id is not None:
+    if notification_id is None:
+        return None
+    if recipients:
         db.execute(insert(Recipient), [
             {"notification_id": notification_id, "user_id": uid} for uid in recipients
         ])
+    queued = 0
+    if queue_push:
+        try:
+            # Un incident SQL propre à la file ne doit pas faire échouer l'action du foyer.
+            with db.begin_nested():
+                queued = enqueue(db, notification_id=notification_id, user_ids=audience, ttl=PUSH_TTL[kind])
+        except SQLAlchemyError as exc:
+            api_log("push.enqueue.failed", level="ERROR", data={"error": type(exc).__name__})
+    if not recipients and not queued:
+        db.execute(delete(Notification).where(Notification.id == notification_id))
+        return None
     return notification_id
 
 

@@ -3,6 +3,7 @@ import os
 import unittest
 
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from database import Base, engine
 from models import NotificationPreference
@@ -47,6 +48,87 @@ class NotificationTests(unittest.TestCase):
         self.sql("UPDATE users SET house_id=2 WHERE id=3")
         self.assertEqual(service.inbox(self.db, 3), [])
         self.assertFalse(service.dismiss(self.db, 3, nid))
+
+    def test_new_account_preview_default(self):
+        from auth import add_new_user
+        from models import Users
+        from notifications import preference_result
+
+        add_new_user(self.db, Users(id=42))
+        self.db.flush()
+        self.assertFalse(preference_result(self.db, 42, False, True)["hide_content"])
+        self.assertTrue(preference_result(self.db, 2, False, True)["hide_content"])
+
+    def assert_push_constraint(self, statement, name):
+        with self.assertRaises(IntegrityError) as caught:
+            with self.db.connection().begin_nested():
+                self.sql(statement)
+        self.assertEqual(caught.exception.orig.diag.constraint_name, name)
+
+    def test_push_subscription_scope(self):
+        from unittest.mock import Mock
+        from push_service import InvalidSubscription
+        from push_subscriptions import devices, subscribe, unsubscribe
+
+        service = Mock()
+        service.protect.return_value = (b"a" * 32, b"encrypted")
+        device_id = subscribe(self.db, service, user_id=2, info={}, device_name="Mobile")
+        self.assertEqual(subscribe(self.db, service, user_id=2, info={}, device_name="Renommé"), device_id)
+        with self.assertRaises(InvalidSubscription):
+            subscribe(self.db, service, user_id=3, info={}, device_name="Autre")
+        self.assertEqual(devices(self.db, user_id=3), [])
+        device, = devices(self.db, user_id=2)
+        self.assertEqual(device["device_name"], "Renommé")
+        self.assertNotIn("subscription_encrypted", device)
+        self.assertNotIn("endpoint_hash", device)
+        self.assertFalse(unsubscribe(self.db, user_id=3, device_id=device_id))
+        self.assertTrue(unsubscribe(self.db, user_id=2, device_id=device_id))
+        self.assertEqual(devices(self.db, user_id=2), [])
+
+    def test_push_private_defaults(self):
+        self.assertEqual(self.sql("SELECT count(*) FROM push_subscriptions").scalar(), 0)
+        self.assertFalse(self.sql(
+            "INSERT INTO push_preferences(user_id,type) VALUES(2,'house.joined') RETURNING enabled"
+        ).scalar())
+        self.assertEqual(tuple(self.sql(
+            "INSERT INTO push_settings(user_id) VALUES(2) RETURNING hide_content,quiet_enabled"
+        ).one()), (True, False))
+        self.assert_push_constraint("UPDATE push_settings SET quiet_end=quiet_start", "ck_push_quiet_hours")
+        self.assertIsNotNone(self.send(recipient_ids=[2]))
+        self.assertEqual(service.unread_count(self.db, 2), 1)
+
+    def test_push_endpoint_and_device_ownership(self):
+        insert = ("INSERT INTO push_subscriptions(id,user_id,endpoint_hash,subscription_encrypted,device_name) "
+                  "VALUES(1,2,decode(repeat('01',32),'hex'),'fixture','Mobile')")
+        self.assertFalse(self.sql(insert + " RETURNING enabled").scalar())
+        self.assert_push_constraint(insert.replace("1,2,", "2,3,"), "uq_push_subscription_endpoint")
+        self.assert_push_constraint("UPDATE push_subscriptions SET enabled=true,revoked_at=now()",
+                                    "ck_push_subscription_revoked")
+        nid = self.send(recipient_ids=[2, 3])
+        delivery = ("INSERT INTO push_deliveries(notification_id,user_id,subscription_id,expires_at) "
+                    f"VALUES({nid},2,1,now()+interval '1 hour')")
+        self.assert_push_constraint(delivery.replace(",2,1,", ",3,1,"), "fk_push_delivery_owner")
+        self.assertEqual(self.sql(delivery + " RETURNING status").scalar(), "pending")
+        self.assert_push_constraint(delivery, "uq_push_delivery_device")
+        self.sql("DELETE FROM push_subscriptions WHERE id=1")
+        self.assertEqual(self.sql("SELECT count(*) FROM push_deliveries").scalar(), 0)
+        self.assertEqual(service.unread_count(self.db, 2), 1)
+
+    def test_push_delivery_lifecycle(self):
+        self.sql("INSERT INTO push_subscriptions(id,user_id,endpoint_hash,subscription_encrypted,device_name,enabled) "
+                 "VALUES(1,2,decode(repeat('01',32),'hex'),'fixture','Mobile',true)")
+        nid = self.send(recipient_ids=[2])
+        self.sql("INSERT INTO push_deliveries(notification_id,user_id,subscription_id,expires_at) "
+                 f"VALUES({nid},2,1,now()+interval '1 hour')")
+        for change, suffix in [("attempts=-1", "attempts"), ("status='unknown'", "status"),
+                               ("expires_at=created_at", "expiry"), ("status='sending'", "lease"),
+                               ("status='accepted'", "accepted")]:
+            self.assert_push_constraint("UPDATE push_deliveries SET " + change, "ck_push_delivery_" + suffix)
+        self.sql("UPDATE push_deliveries SET status='sending',lease_until=now()+interval '1 minute',attempts=1")
+        self.sql("UPDATE push_deliveries SET status='accepted',lease_until=NULL,accepted_at=now()")
+        self.sql(f"DELETE FROM notifications WHERE id={nid}")
+        self.assertEqual(self.sql("SELECT count(*) FROM push_deliveries").scalar(), 0)
+        self.assertEqual(self.sql("SELECT count(*) FROM push_subscriptions").scalar(), 1)
 
     def test_preferences(self):
         self.db.add(NotificationPreference(user_id=2, type="house.joined", enabled=False))
@@ -99,6 +181,84 @@ class NotificationTests(unittest.TestCase):
             token = create_access_token(email, uid, 0)
             client.headers["Authorization"] = f"Bearer {token}"
         return client
+
+    def test_push_preference_channels(self):
+        url = "/notifications/preferences?include_schedule=true&include_push=true"
+        owner, other = self.client(2), self.client(4)
+        defaults = owner.get(url).json()
+        self.assertTrue(defaults["hide_content"])
+        self.assertFalse(defaults["quiet_enabled"])
+        self.assertFalse(defaults["push.shopping.started"])
+        self.assertNotIn("quiet_start", owner.get("/notifications/preferences").json())
+        updates = {"quiet_start": "23:55", "quiet_end": "00:05", "quiet_enabled": True,
+                   "hide_content": False, "shopping.started": False, "push.shopping.started": True,
+                   "digest_time": "08:45"}
+        response = owner.patch(url, json=updates)
+        self.assertEqual(response.status_code, 200)
+        for key, value in updates.items():
+            self.assertEqual(response.json()[key], value)
+        self.assertEqual(other.get(url).json(), defaults)
+        for invalid in [{"quiet_start": "03:00"}, {"quiet_start": "25:00", "quiet_end": "11:00"},
+                        {"quiet_start": "10:00", "quiet_end": "10:00"}, {"push.display.toast": True},
+                        {"push.house.left": "false"}, {"quiet_enabled": 1}, {"user_id": 4}]:
+            self.assertEqual(owner.patch(url, json={"shopping.started": True, **invalid}).status_code, 422)
+        self.assertEqual(owner.get(url).json(), response.json())
+        self.assertEqual(owner.patch(url, json={"hide_content": True}).json()["quiet_start"], "23:55")
+
+    def test_push_routes(self):
+        from unittest.mock import patch, Mock
+        import push_routes
+        from push_service import PushResult
+        service = Mock(public_key="fixture")
+        service.protect.return_value = (b"a" * 32, b"encrypted")
+        service.send.return_value = PushResult("accepted")
+        base = "/notifications/push"
+        sub = {"endpoint": "https://fcm.googleapis.com/fcm/send/fixture",
+               "keys": {"auth": "test", "p256dh": "test"}}
+        anonymous, owner, other = self.client(), self.client(2), self.client(3)
+        for client in (anonymous, owner, other):
+            client.app.include_router(push_routes.router)
+        self.assertEqual(anonymous.get(base + "/config").status_code, 401)
+        with patch.object(push_routes.PushService, "from_env", return_value=service):
+            invalid = owner.post(base + "/current", json={"endpoint": sub["endpoint"]})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertNotIn(sub["endpoint"], invalid.text)
+            self.assertIn("no-store", invalid.headers["cache-control"])
+        with patch.object(push_routes.PushService, "from_env", return_value=None):
+            self.assertFalse(owner.get(base + "/config").json()["enabled"])
+            self.assertEqual(owner.post(base + "/test", json=sub).status_code, 503)
+        with patch.object(push_routes.PushService, "from_env", return_value=service), \
+                patch.object(push_routes, "_tests", {}):
+            config = owner.get(base + "/config")
+            self.assertIn("no-store", config.headers["Cache-Control"])
+            self.assertEqual(config.json(), {"enabled": True, "public_key": "fixture"})
+            created = owner.post(base + "/subscriptions", json={"subscription": sub, "device_name": "PC"})
+            self.assertEqual(created.status_code, 200)
+            device_id = created.json()["id"]
+            path = base + "/subscriptions/" + str(device_id)
+            self.assertEqual(other.get(base + "/subscriptions").json(), [])
+            self.assertNotIn("encrypted", owner.get(base + "/subscriptions").text)
+            self.assertEqual(other.delete(path).status_code, 404)
+            self.assertEqual(other.patch(path, json={"enabled": False}).status_code, 404)
+            for bad in [{}, {"device_name": " "}, {"enabled": "true"}, {"user_id": 3}, {"enabled": None}]:
+                self.assertEqual(owner.patch(path, json=bad).status_code, 422)
+            self.assertEqual(owner.patch(path, json={"enabled": False, "device_name": " Bureau "}).status_code, 204)
+            self.assertEqual(owner.get(base + "/subscriptions").json()[0]["device_name"], "Bureau")
+            self.assertFalse(owner.post(base + "/current", json=sub).json()["enabled"])
+            self.assertEqual(owner.post(base + "/test", json=sub).status_code, 409)
+            self.assertEqual(owner.patch(path, json={"enabled": True}).status_code, 204)
+            self.assertEqual(other.post(base + "/test", json=sub).status_code, 404)
+            self.assertEqual(owner.post(base + "/current", json=sub).json()["id"], device_id)
+            self.assertEqual(owner.post(base + "/test", json=dict(sub, user_id=3)).status_code, 422)
+            service.send.assert_not_called()
+            self.assertEqual(owner.post(base + "/test", json=sub).json(), {"status": "accepted"})
+            self.assertEqual(owner.post(base + "/test", json=sub).status_code, 429)
+            self.assertEqual(service.send.call_count, 1)
+            self.assertEqual(service.send.call_args.kwargs, {"user_id": 2, "ttl": 120, "test": True})
+            push_routes._tests.clear()
+            service.send.return_value = PushResult("gone")
+            self.assertEqual(owner.post(base + "/test", json=sub).status_code, 410)
+            self.assertEqual(owner.get(base + "/subscriptions").json(), [])
 
     def test_api_auth_and_limits(self):
         anonymous = self.client()
@@ -235,6 +395,123 @@ class NotificationTests(unittest.TestCase):
 
     def events(self, uid=2):
         return [(n.type, n.target) for n, _ in service.inbox(self.db, uid)]
+
+    def enable_push(self, uid, *kinds):
+        from unittest.mock import patch
+        enabled = patch.dict(os.environ, WEB_PUSH_ENABLED="true")
+        enabled.start()
+        self.addCleanup(enabled.stop)
+        self.sql("""INSERT INTO push_subscriptions(user_id, endpoint_hash,subscription_encrypted,device_name,enabled)
+                    VALUES(%s,%s,'fixture','Mobile',true)""", (uid, bytes([uid]) * 32))
+        for kind in kinds:
+            self.sql("INSERT INTO push_preferences(user_id,type,enabled) VALUES(%s,%s,true)", (uid, kind))
+
+    def queued(self, uid=2):
+        return self.sql("""SELECT n.type, n.payload, p.status FROM push_deliveries p
+                           JOIN notifications n ON n.id=p.notification_id
+                           WHERE p.user_id=%s ORDER BY p.id""", (uid,)).all()
+
+    def test_house_push_scope(self):
+        for uid in (1, 2, 3, 4):
+            self.enable_push(uid, "house.joined", "house.left")
+        self.sql("UPDATE houses SET invitation_code='test' WHERE id=1")
+        client = self.event_client(4)
+        for action in ("join/test", "join/test", "leave"):
+            self.assertEqual(client.post("/houses/" + action).status_code, 200)
+        self.assertEqual([kind for kind, _, _ in self.queued()], ["house.joined", "house.left"])
+        self.assertEqual(self.queued(4), [])
+        from notification_events import membership
+        from models import Users
+        membership(self.db, self.db.get(Users, 3), joined=False, moderator_id=1)
+        self.assertEqual(len(self.queued(1)), 2)
+        self.assertEqual(len(self.queued(3)), 2)
+        self.assertEqual(len(self.queued()), 3)
+
+    def test_channels_are_independent(self):
+        self.enable_push(1, "house.joined")
+        self.enable_push(2, "house.joined")
+        self.enable_push(4, "house.joined")
+        service.update_preferences(self.db, 2, {"house.joined": False})
+        self.assertIsNotNone(self.send())
+        self.assertIsNone(self.send())
+        self.assertEqual(self.queued(), [("house.joined", {}, "pending")])
+        self.assertEqual(self.events(), [])
+        self.assertEqual(len(self.events(3)), 1)
+        self.assertFalse(any(self.queued(uid) for uid in (1, 3, 4)))
+        self.assertIsNone(self.send(event_key="none", recipient_ids=[1]))
+
+    def test_shopping_push_transitions(self):
+        self.enable_push(2, "shopping.created", "shopping.started", "shopping.completed")
+        client = self.event_client()
+        path = "/shopping_lists/"
+        key = client.post(path + "create_fresh", json={}).json()["id"]
+        self.assertEqual(self.events(), [])
+        for action in ("set_in_progress", "set_in_progress", "close", "close"):
+            self.assertEqual(client.post(f"{path}{action}/{key}").status_code, 200)
+        self.assertEqual([kind for kind, _, _ in self.queued()],
+                         ["shopping.created", "shopping.started", "shopping.completed"])
+        self.assertEqual(len(self.events()), 2)
+        self.assertEqual(self.queued(3), [])
+
+    def test_push_only_stock_cancel(self):
+        self.enable_push(2, "fridge.item")
+        client = self.stock_fixture()
+        service.update_preferences(self.db, 2, {"fridge.item": False})
+        client.post("/fridge_items/consume/2", json={"version": 1, "quantity": 2})
+        self.assertEqual(self.queued(), [])
+        event = client.post("/fridge_items/discard/1", json={"version": 1}).json()
+        self.assertEqual(self.queued(), [("fridge.item", {}, "pending")])
+        self.assertEqual(self.events(), [])
+        self.assertEqual(client.post("/fridge_movements/undo/" + str(event["movement_id"])).status_code, 200)
+        self.assertEqual(self.queued()[0].status, "cancelled")
+
+    def test_grouped_digest_catchup(self):
+        self.dated_lots()
+        self.sql("UPDATE fridge_items SET expiration_date='2026-03-30' WHERE id=3")
+        self.tick("2026-03-27T16:34")
+        self.tick("2026-03-27T17:34")
+        [(item, _)] = service.inbox(self.db, 2)
+        self.assertEqual(item.payload["item_ids"], [2, 1, 3])
+        self.assertEqual(item.message, "Lait · date dépassée / Lait (2 lots) · dans 3 jours")
+
+    def test_digest_push_only_and_split(self):
+        self.dated_lots()
+        self.enable_push(2, "fridge.expiry", "fridge.expired")
+        self.enable_push(3, "fridge.expired")
+        service.update_preferences(self.db, 2, {"fridge.expiry": False, "fridge.expired": False})
+        service.update_preferences(self.db, 3, {"fridge.expired": False})
+        self.tick("2026-03-27T07:01")
+        self.tick("2026-03-28T07:01")
+        self.assertEqual(self.events(), [])
+        self.assertEqual(self.queued(), [("fridge.expiry", {"item_ids": [2, 1]}, "pending")])
+        self.assertEqual(self.queued(3), [("fridge.expired", {"item_ids": [2]}, "pending")])
+        self.assertEqual(service.inbox(self.db, 3)[0][0].payload["item_ids"], [1])
+        self.assertEqual(self.queued(1), [])
+
+        delivery = self.sql("SELECT id FROM push_deliveries WHERE user_id=2").scalar_one()
+        path = f"/notifications/push/{delivery}/destination"
+        self.assertEqual(self.client(2).get(path).status_code, 404)
+        self.sql("UPDATE push_deliveries SET status='accepted', accepted_at=now() WHERE user_id=2")
+        self.assertEqual(self.client(2).get(path).json(), {
+            "target": "fridge.filtered", "payload": {"item_ids": [2, 1]}, "unreadId": None})
+        for uid in (1, 3, 4):
+            self.assertEqual(self.client(uid).get(path).status_code, 404)
+
+    def test_push_transaction_and_failure_isolation(self):
+        from unittest.mock import patch
+        from sqlalchemy.exc import SQLAlchemyError
+        self.enable_push(2, "house.joined")
+        with self.assertRaises(RuntimeError):
+            with self.db.begin_nested():
+                self.send()
+                self.assertEqual(len(self.queued()), 1)
+                raise RuntimeError("Rollback")
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.events(), [])
+        with patch("notification_service.enqueue", side_effect=SQLAlchemyError()), patch("notification_service.api_log"):
+            self.assertIsNotNone(self.send())
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(len(self.events()), 1)
 
     def test_shopping_update_is_scoped_to_house(self):
         client = self.event_client(1)

@@ -29,6 +29,8 @@ from shopping.shopping_list_history import router as shopping_list_history_route
 from fridge.fridges import router as fridges_router
 from fridge.fridge_items import router as fridge_items_router
 from notifications import router as notifications_router
+from push_routes import router as push_router
+from push_queue import push_worker
 from fridge.fridge_movements import router as fridge_movements_router
 from fridge.fridge_imports import router as fridge_imports_router
 from fridge.fridge_preferences import router as fridge_preferences_router
@@ -48,8 +50,8 @@ async def lifespan(app: FastAPI):
     try:
         create_default_admin_user()
     except Exception as e:
-        api_log("app.startup.default_admin.failed", level="ERROR", data={"error": str(e)})
-    async with scheduler():
+        api_log("app.startup.default_admin.failed", level="ERROR", data={"error": type(e).__name__})
+    async with scheduler(), push_worker():
         yield
 
 
@@ -67,6 +69,7 @@ START_TIME = time.time()
 # Routes publiques
 app.include_router(auth.router)
 app.include_router(notifications_router)
+app.include_router(push_router)
 app.include_router(category_router)
 app.include_router(product_router)
 app.include_router(shopping_list_router)
@@ -166,7 +169,7 @@ def create_default_admin_user():
                 password=bcrypt_context.hash(default_admin_password),
                 privileges="owner",
             )
-            db.add(default_admin)
+            auth.add_new_user(db, default_admin)
             db.commit()
             db.refresh(default_admin)
             api_log("users.create.default_admin", level="CRITICAL", user_id=default_admin.id) # type: ignore

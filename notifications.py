@@ -1,7 +1,7 @@
 """Boîte de réception personnelle. La publication reste réservée au backend."""
 import re
-from datetime import datetime, time
-from sqlalchemy import select
+from datetime import datetime, time, timedelta
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 from typing import Annotated, Literal
 
@@ -10,7 +10,8 @@ from pydantic import BaseModel, StrictBool, StrictStr
 
 import notification_service as service
 from auth import db_dependency, get_current_user
-from models import NotificationSchedule, Users
+from models import (Notification, NotificationRecipient, NotificationSchedule, PushDelivery,
+                    PushPreference, PushSettings, Users)
 from notification_scheduler import DEFAULT_TIME
 
 
@@ -53,28 +54,67 @@ class ReadResult(BaseModel):
     updated: int
 
 
-def preference_result(db, user_id, include_schedule):
+PUSH_EVENTS = {"push." + kind: kind for kind in service.TARGETS}
+PUSH_FLAGS = {"quiet_enabled", "hide_content"}
+PUSH_TIMES = {"quiet_start", "quiet_end"}
+
+
+def preference_result(db, user_id, include_schedule, include_push=False):
     result = service.preferences(db, user_id)
     if include_schedule:
         value = db.scalar(select(NotificationSchedule.digest_time).where(
             NotificationSchedule.user_id == user_id))
         result["digest_time"] = (value or DEFAULT_TIME).strftime("%H:%M")
+    if include_push:
+        prefs = dict(db.execute(select(PushPreference.type, PushPreference.enabled).where(
+            PushPreference.user_id == user_id)).all())
+        result.update({key: prefs.get(kind, False) for key, kind in PUSH_EVENTS.items()})
+        settings = db.get(PushSettings, user_id, populate_existing=True)
+        result.update(
+            quiet_enabled=settings.quiet_enabled if settings else False,
+            hide_content=settings.hide_content if settings else True,
+            quiet_start=settings.quiet_start.strftime("%H:%M") if settings else "22:00",
+            quiet_end=settings.quiet_end.strftime("%H:%M") if settings else "07:30",
+        )
     return result
 
 
 @router.get("/preferences")
 def get_preferences(db: db_dependency, user: CurrentUser,
-                    include_schedule: bool = False) -> dict[str, bool | str]:
-    return preference_result(db, user.id, include_schedule)
+                    include_schedule: bool = False, include_push: bool = False) -> dict[str, bool | str]:
+    return preference_result(db, user.id, include_schedule, include_push)
 
 
 @router.patch("/preferences")
 def save_preferences(changes: dict[str, StrictBool | StrictStr], db: db_dependency,
-                     user: CurrentUser, include_schedule: bool = False) -> dict[str, bool | str]:
+                     user: CurrentUser, include_schedule: bool = False,
+                     include_push: bool = False) -> dict[str, bool | str]:
+    if not changes:
+        raise HTTPException(422, "Aucune préférence")
+    push = {}
+    settings = {}
+    if include_push:
+        for key in changes.keys() & (PUSH_FLAGS | PUSH_EVENTS.keys()):
+            value = changes.pop(key)
+            if type(value) is not bool:
+                raise HTTPException(422, "Préférence invalide")
+            if key in PUSH_FLAGS:
+                settings[key] = value
+            else:
+                push[PUSH_EVENTS[key]] = value
+        # La plage est modifiée d'un seul bloc, y compris si elle traverse minuit.
+        if changes.keys() & PUSH_TIMES:
+            for key in PUSH_TIMES:
+                value = changes.pop(key, None)
+                if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                    raise HTTPException(422, "Plage horaire invalide")
+                settings[key] = time.fromisoformat(value)
+            if settings["quiet_start"] == settings["quiet_end"]:
+                raise HTTPException(422, "Les deux heures doivent être différentes")
     clock = changes.pop("digest_time", None)
     if clock is not None and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock)):
         raise HTTPException(422, "Heure attendue au format HH:MM")
-    if changes or clock is None:
+    if changes:
         try:
             service.update_preferences(db, user.id, changes)
         except ValueError as exc:
@@ -84,7 +124,17 @@ def save_preferences(changes: dict[str, StrictBool | StrictStr], db: db_dependen
         db.execute(stmt.on_conflict_do_update(
             index_elements=[NotificationSchedule.user_id], set_={"digest_time": stmt.excluded.digest_time},
         ))
-    result = preference_result(db, user.id, include_schedule or clock is not None)
+    if push:
+        stmt = insert(PushPreference).values([
+            dict(user_id=user.id, type=kind, enabled=push[kind]) for kind in sorted(push)
+        ])
+        db.execute(stmt.on_conflict_do_update(
+            index_elements=[PushPreference.user_id, PushPreference.type], set_={"enabled": stmt.excluded.enabled},
+        ))
+    if settings:
+        stmt = insert(PushSettings).values(user_id=user.id, **settings)
+        db.execute(stmt.on_conflict_do_update(index_elements=[PushSettings.user_id], set_=settings))
+    result = preference_result(db, user.id, include_schedule or clock is not None, include_push)
     db.commit()
     return result
 
@@ -108,6 +158,25 @@ def list_notifications(
         has_more=len(rows) > limit,
         **service.inbox_summary(db, user.id),
     )
+
+
+@router.get("/push/{delivery_id}/destination")
+def push_destination(delivery_id: NotificationId, db: db_dependency, user: CurrentUser):
+    row = db.execute(select(Notification, NotificationRecipient)
+                     .join(PushDelivery, PushDelivery.notification_id == Notification.id)
+                     .outerjoin(NotificationRecipient, and_(
+                         NotificationRecipient.notification_id == Notification.id,
+                         NotificationRecipient.user_id == user.id))
+                     .where(PushDelivery.id == delivery_id, PushDelivery.user_id == user.id,
+                            PushDelivery.status.in_(("sending", "accepted")),
+                            Notification.house_id == user.house_id,
+                            Notification.created_at >= func.now() - timedelta(days=90),
+                            NotificationRecipient.dismissed_at.is_(None))).first()
+    if not row:
+        raise HTTPException(404, "Notification introuvable")
+    item, recipient = row
+    return {"target": item.target, "payload": item.payload,
+            "unreadId": item.id if recipient and not recipient.read_at else None}
 
 
 @router.get("/unread-count")

@@ -1,0 +1,16 @@
+**
+!/*.py
+!requirements.txt
+!entrypoint.sh
+!alembic.ini
+!alembic/
+!alembic/**
+!shopping/
+!shopping/**/*.py
+!fridge/
+!fridge/**/*.py
+**/__pycache__/
+**/.env*
+**/*.pem
+**/*.key
+**/*.json
