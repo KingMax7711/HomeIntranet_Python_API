@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request
 from sqlalchemy import Date, func
 from database import SessionLocal
 from sqlalchemy.orm import Session
+from shopping.catalogue import catalogue
 from models import House, Users, Fridge, FridgeItem, Product, Category, FridgeMovement
 from typing import List, Annotated
 from pydantic import BaseModel, ConfigDict
@@ -122,8 +123,8 @@ async def get_fridge_detailed(
     fridge_items = []
     first_ids = first_lots(items, date.today())
     for item in items:
-        product = db.query(Product).filter(Product.id == item.product_id).first()
-        category = db.query(Category).filter(Category.id == product.category_id).first() if product and product.category_id else None #type: ignore
+        product = catalogue(db, Product, current_user.house_id).filter(Product.id == item.product_id).first()
+        category = catalogue(db, Category, current_user.house_id).filter(Category.id == product.category_id).first() if product and product.category_id else None #type: ignore
         fridge_item = FridgeItemDetailed(
             id=item.id, #type: ignore
             product=ProductDetailed(
@@ -177,7 +178,7 @@ def inventory(db: Session, current_user: Users):
     rows = (db.query(Fridge, FridgeItem, Product.name)
             .outerjoin(FridgeItem, (FridgeItem.fridge_id == Fridge.id)
                        & FridgeItem.archived_at.is_(None))
-            .outerjoin(Product, Product.id == FridgeItem.product_id)
+            .outerjoin(Product, (Product.id == FridgeItem.product_id) & (Product.house_id == house_id))
             .filter(Fridge.house_id == house_id)
             .order_by(Fridge.main.desc(), Fridge.id, FridgeItem.id).all())
     groups = {}
@@ -245,7 +246,7 @@ def home_summary(response: Response, current_user: Users = Depends(get_current_u
         # Four distinct names let the card show three and indicate overflow.
         rows = (db.query(Product.name).select_from(groups)
                 .join(Product, Product.id == groups.c.product)
-                .filter(condition, Product.name.isnot(None))
+                .filter(Product.house_id == house_id, condition, Product.name.isnot(None))
                 .group_by(Product.name)
                 .order_by(func.min(groups.c.expiry), Product.name).limit(4).all())
         return tuple(name for name, in rows)

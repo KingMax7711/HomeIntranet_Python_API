@@ -75,7 +75,7 @@ async def create_fridge_item(fridge_item: ManualItemCreate, db: db_dependency, c
     if fridge.house_id != current_user.house_id: #type: ignore
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have access to this fridge")
     
-    product_id = _resolve_or_create_product_id(db, fridge_item.product)
+    product_id = _resolve_or_create_product_id(db, current_user.house_id, fridge_item.product)
     
     new_fridge_item = FridgeItem(
         product_id=product_id,
@@ -184,7 +184,7 @@ async def massive_create_fridge_items(fridge_items: List[FridgeItemCreate], db: 
     created_items = []
     try:
         for item in fridge_items:
-            product_id = _resolve_or_create_product_id(db, item.product)
+            product_id = _resolve_or_create_product_id(db, current_user.house_id, item.product)
             entry = FridgeItem(
                 product_id=product_id,
                 fridge_id=item.fridge_id,

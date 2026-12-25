@@ -35,12 +35,15 @@ class House(Base):
 
 class Category(Base):
     __tablename__ = "categories"
+    __table_args__ = (UniqueConstraint("house_id", "name", name="uq_categories_house_name"),)
+    house_id = Column(Integer, ForeignKey("houses.id", name="fk_categories_house"), nullable=False, index=True)
 
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, index=True, unique=True)
+    name = Column(String, index=True)
 
 class Mall(Base):
     __tablename__ = "malls"
+    house_id = Column(Integer, ForeignKey("houses.id", name="fk_malls_house"), nullable=False, index=True)
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True)
@@ -48,10 +51,12 @@ class Mall(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    house_id = Column(Integer, ForeignKey("houses.id", name="fk_products_house"), nullable=False, index=True)
 
     __table_args__ = (
         Index(
             "uq_products_name_category_notnull",
+            "house_id",
             "name",
             "category_id",
             unique=True,
@@ -59,6 +64,7 @@ class Product(Base):
         ),
         Index(
             "uq_products_name_category_null",
+            "house_id",
             "name",
             unique=True,
             postgresql_where=text("category_id IS NULL"),

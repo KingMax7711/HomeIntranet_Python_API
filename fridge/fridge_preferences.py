@@ -27,7 +27,7 @@ class Preference(BaseModel):
 def preference_key(db, user: Users, product_id: int):
     if user.house_id is None:
         raise HTTPException(403, "User is not in a house")
-    if db.get(Product, product_id) is None:
+    if db.query(Product).filter_by(id=product_id, house_id=user.house_id).first() is None:
         raise HTTPException(404, "Product not found")
     return {"house_id": user.house_id, "product_id": product_id}
 

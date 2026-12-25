@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database import SessionLocal
+from shopping.catalogue import catalogue
+from shopping.preparation import recurring_products
 from models import Users, ShoppingList, ShoppingListItem, Product, Category, Mall, ProductRecurrence
 from auth import get_current_user
 from typing import Annotated, List
@@ -105,18 +107,18 @@ def _normalize_name(value: str) -> str:
     return value.strip().lower()
 
 
-def _resolve_or_create_category_id(db: Session, payload: int | CategoryInline | None) -> int | None:
+def _resolve_or_create_category_id(db: Session, house_id: int, payload: int | CategoryInline | None) -> int | None:
     if payload is None:
         return None
 
     if isinstance(payload, int):
-        category_db = db.query(Category).filter(Category.id == payload).first()
+        category_db = catalogue(db, Category, house_id).filter(Category.id == payload).first()
         if category_db is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
         return category_db.id  # type: ignore
 
     if payload.id is not None:
-        category_db = db.query(Category).filter(Category.id == payload.id).first()
+        category_db = catalogue(db, Category, house_id).filter(Category.id == payload.id).first()
         if category_db is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
         return category_db.id  # type: ignore
@@ -128,11 +130,11 @@ def _resolve_or_create_category_id(db: Session, payload: int | CategoryInline | 
     if not normalized:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Category name cannot be empty")
 
-    existing = db.query(Category).filter(Category.name == normalized).first()
+    existing = catalogue(db, Category, house_id).filter(Category.name == normalized).first()
     if existing is not None:
         return existing.id  # type: ignore
 
-    new_category = Category(name=normalized)
+    new_category = Category(house_id=house_id, name=normalized)
     try:
         # Keep previous writes in the outer transaction on a concurrent insert.
         with db.begin_nested():
@@ -140,21 +142,21 @@ def _resolve_or_create_category_id(db: Session, payload: int | CategoryInline | 
             db.flush()
         return new_category.id  # type: ignore
     except IntegrityError:
-        existing_after = db.query(Category).filter(Category.name == normalized).first()
+        existing_after = catalogue(db, Category, house_id).filter(Category.name == normalized).first()
         if existing_after is not None:
             return existing_after.id  # type: ignore
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Category already exists")
 
 
-def _resolve_or_create_product_id(db: Session, payload: int | ProductInline) -> int:
+def _resolve_or_create_product_id(db: Session, house_id: int, payload: int | ProductInline) -> int:
     if isinstance(payload, int):
-        product_db = db.query(Product).filter(Product.id == payload).first()
+        product_db = catalogue(db, Product, house_id).filter(Product.id == payload).first()
         if product_db is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
         return product_db.id  # type: ignore
 
     if payload.id is not None:
-        product_db = db.query(Product).filter(Product.id == payload.id).first()
+        product_db = catalogue(db, Product, house_id).filter(Product.id == payload.id).first()
         if product_db is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
         return product_db.id  # type: ignore
@@ -166,13 +168,14 @@ def _resolve_or_create_product_id(db: Session, payload: int | ProductInline) -> 
     if not normalized_name:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product name cannot be empty")
 
-    category_id = _resolve_or_create_category_id(db, payload.category_id)
+    category_id = _resolve_or_create_category_id(db, house_id, payload.category_id)
 
-    existing = db.query(Product).filter(Product.name == normalized_name, Product.category_id == category_id).first()
+    existing = catalogue(db, Product, house_id).filter(Product.name == normalized_name, Product.category_id == category_id).first()
     if existing is not None:
         return existing.id  # type: ignore
 
     new_product = Product(
+        house_id=house_id,
         name=normalized_name,
         default_price=payload.default_price,
         comment=payload.comment,
@@ -186,7 +189,7 @@ def _resolve_or_create_product_id(db: Session, payload: int | ProductInline) -> 
             db.flush()
         return new_product.id  # type: ignore
     except IntegrityError:
-        existing_after = db.query(Product).filter(Product.name == normalized_name, Product.category_id == category_id).first()
+        existing_after = catalogue(db, Product, house_id).filter(Product.name == normalized_name, Product.category_id == category_id).first()
         if existing_after is not None:
             return existing_after.id  # type: ignore
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Product already exists")
@@ -200,19 +203,19 @@ async def get_shopping_list_active(db: db_dependency, current_user: Users = Depe
 
 @router.get("/all_products_lite", response_model=List[productLite])
 async def get_all_products(db: db_dependency, current_user: Users = Depends(get_current_user)):
-    products = db.query(Product).all()
+    products = catalogue(db, Product, current_user.house_id).all()
     liste_result = []
     for p in products:
         category_name = None
         if p.category_id is not None: #type: ignore
-            category = db.query(Category).filter(Category.id == p.category_id).first()
+            category = catalogue(db, Category, current_user.house_id).filter(Category.id == p.category_id).first()
             category_name = category.name if category else None
         liste_result.append(productLite(id=p.id, name=p.name, default_price=p.default_price, comment=p.comment, category=category_name)) #type: ignore
     return liste_result
     
 @router.get("/all_categories", response_model=List[category])
 async def get_all_categories(db: db_dependency, current_user: Users = Depends(get_current_user)):
-    categories = db.query(Category).all()
+    categories = catalogue(db, Category, current_user.house_id).all()
     return categories
 
 @router.post("/register_article", response_model=ShoppingListItemBase)
@@ -225,8 +228,8 @@ async def register_article(article: articleRegister, db: db_dependency, current_
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active shopping list not found for the user's house")
 
     try:
-        product_id = _resolve_or_create_product_id(db, article.product)
-        linked_product = db.query(Product).filter(Product.id == product_id).first()
+        product_id = _resolve_or_create_product_id(db, current_user.house_id, article.product)
+        linked_product = catalogue(db, Product, current_user.house_id).filter(Product.id == product_id).first()
         if linked_product is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
 
@@ -268,8 +271,8 @@ async def register_article(article: articleRegister, db: db_dependency, current_
 @router.post("/create_product_custom", response_model=productBase)
 async def create_products_custom(products: ProductInline, db: db_dependency, current_user: Users = Depends(get_current_user)):
     try:
-        product_id = _resolve_or_create_product_id(db, products)
-        product_db = db.query(Product).filter(Product.id == product_id).first()
+        product_id = _resolve_or_create_product_id(db, current_user.house_id, products)
+        product_db = catalogue(db, Product, current_user.house_id).filter(Product.id == product_id).first()
         db.commit()
         db.refresh(product_db)
         return product_db
@@ -290,7 +293,7 @@ class ProductUpdateCustom(BaseModel):
 async def update_products_custom(products: ProductUpdateCustom, db: db_dependency, current_user: Users = Depends(get_current_user)):
     try:
         product_id = products.id
-        product_db = db.query(Product).filter(Product.id == product_id).first()
+        product_db = catalogue(db, Product, current_user.house_id).filter(Product.id == product_id).first()
         if not product_db:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
 
@@ -303,7 +306,7 @@ async def update_products_custom(products: ProductUpdateCustom, db: db_dependenc
         if products.category_id is None:
             product_db.category_id = None # type: ignore
         elif products.category_id is not None:
-            category = _resolve_or_create_category_id(db, products.category_id)
+            category = _resolve_or_create_category_id(db, current_user.house_id, products.category_id)
             product_db.category_id = category # type: ignore
         if products.fridge_product is not None:
             product_db.fridge_product = products.fridge_product # type: ignore
@@ -311,14 +314,15 @@ async def update_products_custom(products: ProductUpdateCustom, db: db_dependenc
         for shopping_list_id, in affected_rows:
             increment_current_list_version(db, shopping_list_id=shopping_list_id)
 
-        product_db = db.query(Product).filter(Product.id == product_id).first()
+        product_db = catalogue(db, Product, current_user.house_id).filter(Product.id == product_id).first()
         db.commit()
         db.refresh(product_db)
         return product_db
     except HTTPException:
         raise
-    except Exception:
-        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Article déjà présent dans cette catégorie.")
 
 class CatalogueRecap(BaseModel):
     products_total: int
@@ -328,8 +332,8 @@ class CatalogueRecap(BaseModel):
 
 @router.get("/catalogue_recap", response_model=CatalogueRecap)
 async def get_catalogue_recap(db: db_dependency, current_user: Users = Depends(get_current_user)):
-    products_total = db.query(Product).count()
-    categories_total = db.query(Category).count()
-    recurrences_total = db.query(ProductRecurrence).filter(ProductRecurrence.house_id == current_user.house_id).count()
-    malls_total = db.query(Mall).count()
+    products_total = catalogue(db, Product, current_user.house_id).count()
+    categories_total = catalogue(db, Category, current_user.house_id).count()
+    recurrences_total = recurring_products(db, current_user.house_id).with_entities(ProductRecurrence.product_id).distinct().count()
+    malls_total = catalogue(db, Mall, current_user.house_id).count()
     return CatalogueRecap(products_total=products_total, categories_total=categories_total, recurrences_total=recurrences_total, malls_total=malls_total)

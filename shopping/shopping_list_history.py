@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Depends, responses, status, Reques
 from sqlalchemy import Date
 from database import SessionLocal
 from sqlalchemy.orm import Session
+from shopping.catalogue import catalogue
 from models import ShoppingListItem, ShoppingList, Users, Product, Category, Mall, House
 from typing import List, Annotated, cast
 from pydantic import BaseModel, ConfigDict
@@ -96,7 +97,7 @@ async def get_shopping_lists_recap(db: db_dependency, current_user: Users = Depe
     recaps = []
     for shopping_list in shopping_lists:
         number_of_items = db.query(ShoppingListItem).filter(ShoppingListItem.shopping_list_id == shopping_list.id).count()
-        mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first() if shopping_list.mall_id else None #type: ignore
+        mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first() if shopping_list.mall_id else None #type: ignore
         house = db.query(House).filter(House.id == shopping_list.house_id).first()
         recaps.append(ShoppingListRecap(
             id=shopping_list.id, #type: ignore
@@ -119,15 +120,15 @@ async def get_shopping_list_recap_detailed(list_id: int, db: db_dependency, curr
     if shopping_list.status != "completed": #type: ignore
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Shopping list is not completed yet")
     
-    mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first() if shopping_list.mall_id else None #type: ignore
+    mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first() if shopping_list.mall_id else None #type: ignore
     house = db.query(House).filter(House.id == shopping_list.house_id).first()
 
     items = []
     for item in db.query(ShoppingListItem).filter(ShoppingListItem.shopping_list_id == shopping_list.id).order_by(ShoppingListItem.custom_sort_index.asc().nulls_last(), ShoppingListItem.id.asc()).all(): #type: ignore
-        product = db.query(Product).filter(Product.id == item.product_id).first()
+        product = catalogue(db, Product, current_user.house_id).filter(Product.id == item.product_id).first()
         affected_user = db.query(Users).filter(Users.id == item.affected_user_id).first() if item.affected_user_id else None #type: ignore
         added_by_user = db.query(Users).filter(Users.id == item.added_by_user_id).first() if item.added_by_user_id else None #type: ignore
-        category = db.query(Category).filter(Category.id == product.category_id).first() if product and product.category_id else None #type: ignore
+        category = catalogue(db, Category, current_user.house_id).filter(Category.id == product.category_id).first() if product and product.category_id else None #type: ignore
         comment = item.comment if item.comment else (product.comment if product and product.comment else None) #type: ignore
         items.append(ShoppingListItemDetailed(
             id=item.id, #type: ignore

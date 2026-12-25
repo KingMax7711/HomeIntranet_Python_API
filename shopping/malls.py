@@ -1,33 +1,15 @@
-from datetime import datetime
+from typing import List
 
-from fastapi import APIRouter, HTTPException, Depends, status, Request
-from sqlalchemy import Date
-from database import SessionLocal
-from sqlalchemy.orm import Session
-from models import Mall, Users
-from typing import List, Annotated
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
-from auth import get_current_user
+from sqlalchemy.exc import IntegrityError
 
-def connection_required(current_user: Annotated[Users, Depends(get_current_user)]):
-    if not current_user:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not enough permissions")
-    return current_user
+from auth import db_dependency
+from models import Mall
+from shopping.catalogue import HouseId, catalogue
 
-router = APIRouter(
-    prefix="/malls",
-    tags=["malls"],
-    dependencies=[Depends(connection_required)]
-)
+router = APIRouter(prefix="/malls", tags=["malls"])
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-db_dependency = Annotated[Session, Depends(get_db)]
 
 class MallBase(BaseModel):
     id: int 
@@ -39,20 +21,21 @@ class MallCreate(BaseModel):
     location: str | None = None
 
 @router.get("/all", response_model=List[MallBase])
-async def get_all_malls(db: db_dependency):
-    malls = db.query(Mall).all()
+async def get_all_malls(db: db_dependency, house_id: HouseId):
+    malls = catalogue(db, Mall, house_id).all()
     return malls
 
 @router.get("/{mall_id}", response_model=MallBase)
-async def get_mall(mall_id: int, db: db_dependency):
-    mall = db.query(Mall).filter(Mall.id == mall_id).first()
+async def get_mall(mall_id: int, db: db_dependency, house_id: HouseId):
+    mall = catalogue(db, Mall, house_id).filter(Mall.id == mall_id).first()
     if mall is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mall not found")
     return mall
 
 @router.post("/create", response_model=MallBase)
-async def create_mall(mall: MallCreate, db: db_dependency):
+async def create_mall(mall: MallCreate, db: db_dependency, house_id: HouseId):
     db_mall = Mall(
+        house_id=house_id,
         name=mall.name.lower(),
         location=mall.location.lower() if mall.location else None
     )
@@ -62,8 +45,8 @@ async def create_mall(mall: MallCreate, db: db_dependency):
     return db_mall
 
 @router.put("/update/{mall_id}", response_model=MallBase)
-async def update_mall(mall_id: int, mall: MallCreate, db: db_dependency):
-    db_mall = db.query(Mall).filter(Mall.id == mall_id).first()
+async def update_mall(mall_id: int, mall: MallCreate, db: db_dependency, house_id: HouseId):
+    db_mall = catalogue(db, Mall, house_id).filter(Mall.id == mall_id).first()
     if db_mall is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mall not found")
     db_mall.name = mall.name.lower() #type: ignore
@@ -73,9 +56,13 @@ async def update_mall(mall_id: int, mall: MallCreate, db: db_dependency):
     return db_mall
 
 @router.delete("/delete/{mall_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_mall(mall_id: int, db: db_dependency):
-    mall = db.query(Mall).filter(Mall.id == mall_id).first()
+async def delete_mall(mall_id: int, db: db_dependency, house_id: HouseId):
+    mall = catalogue(db, Mall, house_id).filter(Mall.id == mall_id).first()
     if mall is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mall not found")
-    db.delete(mall)
-    db.commit()
+    try:
+        db.delete(mall)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Ce magasin est encore utilisé dans les courses.")

@@ -1,7 +1,7 @@
 """Shared shopping list operations. Callers own the transaction."""
 from fastapi import HTTPException
 
-from models import House, ProductRecurrence, ShoppingList, ShoppingListItem
+from models import House, Product, ProductRecurrence, ShoppingList, ShoppingListItem
 
 
 def lock_house(db, house_id):
@@ -23,13 +23,27 @@ def require_no_list(db, house_id):
         raise HTTPException(400, "A shopping list is already in preparation or in progress for this house.")
 
 
-def fresh_list(db, house_id, mall_id=None, exclude_product=None):
+def recurring_products(db, house_id):
+    """Seules les références du catalogue de cette maison sont éligibles."""
+    return db.query(ProductRecurrence).join(Product, Product.id == ProductRecurrence.product_id).filter(
+        ProductRecurrence.house_id == house_id, Product.house_id == house_id)
+
+
+def fresh_list(db, house_id, mall_id=None, exclude_product=None, *, carry_over=()):
     shopping = ShoppingList(house_id=house_id, mall_id=mall_id, status="preparation")
     db.add(shopping)
     db.flush()
-    recurring = db.query(ProductRecurrence.product_id).filter_by(house_id=house_id).distinct()
+    # La ligne reportée ou le rachat explicite prime sur la quantité récurrente.
+    reserved = {exclude_product}
+    for item in carry_over:
+        reserved.add(item.product_id)
+        db.add(ShoppingListItem(
+            shopping_list_id=shopping.id, product_id=item.product_id, quantity=item.quantity,
+            in_promotion=item.in_promotion, need_coupons=item.need_coupons,
+            comment=item.comment, status="pending"))
+    recurring = recurring_products(db, house_id).with_entities(ProductRecurrence.product_id).distinct()
     for (product_id,) in recurring:
-        if product_id != exclude_product:
+        if product_id not in reserved:
             db.add(ShoppingListItem(shopping_list_id=shopping.id, product_id=product_id,
                                     quantity=1, status="pending"))
     return shopping

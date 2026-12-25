@@ -148,7 +148,8 @@ async def create_shopping_list_item(shopping_list_item: ShoppingListItemCreate, 
     if shopping_list.house_id != current_user.house_id: #type: ignore
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have access to this shopping list")
 
-    _get_product_catalog_price(db, shopping_list_item.product_id)
+    if not db.query(Product).filter_by(id=shopping_list_item.product_id, house_id=current_user.house_id).first():
+        raise HTTPException(404, "Article introuvable")
 
     db_shopping_list_item = ShoppingListItem(
         shopping_list_id=shopping_list_item.shopping_list_id,
@@ -192,8 +193,10 @@ async def update_shopping_list_item(shopping_list_item_id: int, shopping_list_it
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shopping list not found")
     if shopping_list.house_id != current_user.house_id: #type: ignore
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have access to this shopping list")
-    _get_product_catalog_price(db, shopping_list_item.product_id)
-    db_shopping_list_item.shopping_list_id = shopping_list_item.shopping_list_id # type: ignore
+    if not db.query(Product).filter_by(id=shopping_list_item.product_id, house_id=current_user.house_id).first():
+        raise HTTPException(404, "Article introuvable")
+    if shopping_list_item.shopping_list_id != db_shopping_list_item.shopping_list_id:
+        raise HTTPException(409, "Impossible de déplacer une ligne vers une autre liste.")
     db_shopping_list_item.product_id = shopping_list_item.product_id # type: ignore
     db_shopping_list_item.affected_user_id = shopping_list_item.affected_user_id # type: ignore
     db_shopping_list_item.in_promotion = shopping_list_item.in_promotion # type: ignore
@@ -289,7 +292,7 @@ async def custom_update_shopping_list_item(shopping_list_item_id: int, update_da
         db_shopping_list_item.quantity = update_data.quantity # type: ignore
     
     #! Le prix est traité à part, car un none équivaut à une suppression du prix.
-    db_product = db.query(Product).filter(Product.id == db_shopping_list_item.product_id).first()
+    db_product = db.query(Product).filter(Product.id == db_shopping_list_item.product_id, Product.house_id == current_user.house_id).first()
     if db_product is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Linked product not found")
     db_product.default_price = update_data.price # type: ignore
@@ -301,7 +304,7 @@ async def custom_update_shopping_list_item(shopping_list_item_id: int, update_da
         db_shopping_list_item.need_coupons = update_data.need_coupons # type: ignore
         
     #! Le commentaire est traité à part, on le met à jour même s'il est à None, pour permettre de supprimer un commentaire existant
-    db_linked_product = db.query(Product).filter(Product.id == db_shopping_list_item.product_id).first()
+    db_linked_product = db.query(Product).filter(Product.id == db_shopping_list_item.product_id, Product.house_id == current_user.house_id).first()
     linked_product_comment = cast(str | None, db_linked_product.comment) if db_linked_product is not None else None
     if linked_product_comment == update_data.comment:
         db_shopping_list_item.comment = None # type: ignore

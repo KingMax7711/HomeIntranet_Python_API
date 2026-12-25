@@ -30,6 +30,7 @@ from fridge.fridges import router as fridges_router
 from fridge.fridge_items import router as fridge_items_router
 from notifications import router as notifications_router
 from push_routes import router as push_router
+from shopping.starter_catalogue import router as starter_router
 from push_queue import push_worker
 from fridge.fridge_movements import router as fridge_movements_router
 from fridge.fridge_imports import router as fridge_imports_router
@@ -72,6 +73,7 @@ app.include_router(notifications_router)
 app.include_router(push_router)
 app.include_router(category_router)
 app.include_router(product_router)
+app.include_router(starter_router)
 app.include_router(shopping_list_router)
 app.include_router(shopping_list_items_router)
 app.include_router(malls_router)
