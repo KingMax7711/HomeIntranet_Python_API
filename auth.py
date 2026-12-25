@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette import status
 from database import SessionLocal
-from models import Users
+from models import PushSettings, Users
 from passlib.context import CryptContext
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
@@ -72,6 +72,13 @@ def create_access_token(email: str, user_id: int, token_version: int) -> str:
 
 def create_refresh_token(email: str, user_id: int, token_version: int) -> str:
     return _create_token({"sub": email, "id": user_id, "ver": token_version}, timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS))
+
+def add_new_user(db: Session, user: Users):
+    # Les anciens comptes sans réglages gardent le masquage par défaut.
+    db.add(user)
+    db.flush()
+    db.add(PushSettings(user_id=user.id, hide_content=False))
+
 
 def authenticate_user(email: str, password: str, db: Session):
     user = db.query(Users).filter(Users.email == email).first()
@@ -171,7 +178,7 @@ async def register(user_data: CreateUser, db: db_dependency, request: Request):
         accepted_cgu=user_data.accepted_cgu,
         accepted_privacy=user_data.accepted_privacy
     )
-    db.add(new_user)
+    add_new_user(db, new_user)
     db.commit()
     db.refresh(new_user)
 

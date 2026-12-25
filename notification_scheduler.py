@@ -9,11 +9,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from database import SessionLocal
 from log import api_log
 from models import (Fridge, FridgeItem, NotificationDelivery as Delivery,
-                    NotificationSchedule as Schedule, Product, SchedulerRun as Run, Users)
+                    NotificationSchedule as Schedule, Product, PushPreference, SchedulerRun as Run, Users)
+from notification_policy import ZONE, push_enabled
 from notification_service import preferences, publish, purge_expired
 
 DEFAULT_TIME = time(8)
-ZONE = "Europe/Paris"
 INTERVAL = 30
 
 
@@ -29,7 +29,12 @@ def local_clock(db, instant):
 
 def digest(db, user_id, house_id, day):
     prefs = preferences(db, user_id)
-    if not (prefs["fridge.expiry"] or prefs["fridge.expired"]):
+    kinds = ("fridge.expiry", "fridge.expired")
+    push_kinds = set(db.scalars(select(PushPreference.type).where(
+        PushPreference.user_id == user_id, PushPreference.enabled.is_(True),
+        PushPreference.type.in_(kinds),
+    ))) if push_enabled() else set()
+    if not push_kinds and not any(prefs[key] for key in kinds):
         return
     lots = db.execute(select(FridgeItem.id, Product.name, FridgeItem.expiration_date)
                       .select_from(FridgeItem).join(Fridge).join(Product)
@@ -42,30 +47,60 @@ def digest(db, user_id, house_id, day):
     delivered = set(db.execute(select(Delivery.fridge_item_id, Delivery.expiration_date, Delivery.urgency)
                                .where(Delivery.user_id == user_id,
                                       Delivery.fridge_item_id.in_([lot.id for lot in lots]))).tuples())
-    entries = []
-    labels = []
+    entries = {}
+    internal_ids, push_ids = [], []
     for lot_id, name, expiry in lots:
         days = (expiry - day).days
         urgency = "expired" if days < 0 else "today" if days == 0 else "soon"
         key = "fridge.expired" if days < 0 else "fridge.expiry"
-        if not prefs[key] or (lot_id, expiry, urgency) in delivered:
+        if (lot_id, expiry, urgency) in delivered:
             continue
-        entries.append(dict(user_id=user_id, fridge_item_id=lot_id, expiration_date=expiry, urgency=urgency))
+        if prefs[key]:
+            internal_ids.append(lot_id)
+        if key in push_kinds:
+            push_ids.append(lot_id)
         when = ("date dépassée" if days < 0 else "aujourd’hui" if days == 0 else
                 "demain" if days == 1 else f"dans {days} jours")
-        labels.append(f"{name} · {when}")
-    if not entries:
-        return
-    message = " / ".join(labels[:4])
-    if len(labels) > 4:
-        message += f" (+{len(labels) - 4})"
-    alert = publish(db, house_id=house_id, recipient_ids=[user_id],
-                    kind="fridge.expired" if entries[-1]["urgency"] == "expired" else "fridge.expiry",
-                    title="Le point sur ton frigo", message=message,
-                    resource_ids=[row["fridge_item_id"] for row in entries],
-                    event_key=f"digest:{user_id}:{day}")
-    if alert is not None:
-        db.execute(insert(Delivery), entries)
+        label = " ".join((name or "").split()) or "Produit sans nom"
+        entries[lot_id] = (key, (expiry, label, when), dict(
+            user_id=user_id, fridge_item_id=lot_id, expiration_date=expiry, urgency=urgency,
+        ))
+
+    # Un seul récapitulatif par canal. Partager la notification quand les lots coïncident
+    # permet d'annuler un push en attente dès que le récapitulatif interne a été lu.
+    recorded = set()
+
+    def publish_digest(ids, *, internal, push):
+        if not ids:
+            return
+        groups = {}
+        for i in ids:
+            group = entries[i][1]
+            groups[group] = groups.get(group, 0) + 1
+        lines = []
+        for (_, name, when), count in list(groups.items())[:4]:
+            label = name if len(name) <= 42 else name[:41] + "…"
+            lots = f" ({count} lots)" if count > 1 else ""
+            lines.append(f"{label}{lots} · {when}")
+        message = " / ".join(lines)
+        remaining = len(ids) - sum(list(groups.values())[:4])
+        if remaining:
+            message += f" (+{remaining} lot{'s' if remaining > 1 else ''})"
+        suffix = "" if internal else ":push"
+        if entries[ids[0]][0] != entries[ids[-1]][0]:
+            suffix += ":mixed"
+        alert = publish(db, house_id=house_id, recipient_ids=[user_id],
+                        kind=entries[ids[-1]][0], title="Le point sur ton frigo", message=message,
+                        resource_ids=ids, event_key=f"digest:{user_id}:{day}{suffix}",
+                        internal=internal, push=push)
+        if alert is not None:
+            recorded.update(ids)
+
+    publish_digest(internal_ids, internal=True, push=internal_ids == push_ids)
+    if push_ids != internal_ids:
+        publish_digest(push_ids, internal=False, push=True)
+    if recorded:
+        db.execute(insert(Delivery), [entries[i][2] for i in sorted(recorded)])
 
 
 def cleanup(db, day):

@@ -1,4 +1,5 @@
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import ForeignKeyConstraint, LargeBinary
 from sqlalchemy import CheckConstraint, UniqueConstraint, Boolean, Column, Float, ForeignKey, Integer, BigInteger, Index, Null, String, Date, DateTime, Time, func, null, text
 from database import Base
 
@@ -270,3 +271,86 @@ class NotificationSchedule(Base):
 
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     digest_time = Column(Time, nullable=False, server_default="08:00:00")
+
+
+class PushSubscription(Base):
+    __tablename__ = "push_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("endpoint_hash", name="uq_push_subscription_endpoint"),
+        UniqueConstraint("user_id", "id", name="uq_push_subscription_owner"),
+        CheckConstraint("octet_length(endpoint_hash) = 32", name="ck_push_endpoint_hash"),
+        CheckConstraint("octet_length(subscription_encrypted) > 0", name="ck_push_subscription_data"),
+        CheckConstraint("length(trim(device_name)) > 0", name="ck_push_device_name"),
+        CheckConstraint("NOT enabled OR revoked_at IS NULL", name="ck_push_subscription_revoked"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    # Empreinte de l'endpoint pour la déduplication. Le service devra chiffrer
+    # l'abonnement complet (endpoint, p256dh et auth) avant toute écriture.
+    endpoint_hash = Column(LargeBinary, nullable=False)
+    subscription_encrypted = Column(LargeBinary, nullable=False)
+    device_name = Column(String(80), nullable=False)
+    enabled = Column(Boolean, nullable=False, server_default="false")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    last_seen_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    expires_at = Column(DateTime(timezone=True))
+    revoked_at = Column(DateTime(timezone=True))
+
+
+class PushPreference(Base):
+    __tablename__ = "push_preferences"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    type = Column(String(100), primary_key=True)
+    enabled = Column(Boolean, nullable=False, server_default="false")
+
+
+class PushSettings(Base):
+    __tablename__ = "push_settings"
+    __table_args__ = (
+        CheckConstraint("quiet_start <> quiet_end", name="ck_push_quiet_hours"),
+    )
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    hide_content = Column(Boolean, nullable=False, server_default="true")
+    quiet_enabled = Column(Boolean, nullable=False, server_default="false")
+    quiet_start = Column(Time, nullable=False, server_default="22:00:00")
+    quiet_end = Column(Time, nullable=False, server_default="07:30:00")
+
+
+class PushDelivery(Base):
+    __tablename__ = "push_deliveries"
+    __table_args__ = (
+        # Un envoi appartient au propriétaire de l'appareil, même sans entrée dans la boîte interne.
+        ForeignKeyConstraint(
+            ["user_id", "subscription_id"], ["push_subscriptions.user_id", "push_subscriptions.id"],
+            name="fk_push_delivery_owner", ondelete="CASCADE",
+        ),
+        UniqueConstraint("notification_id", "subscription_id", name="uq_push_delivery_device"),
+        CheckConstraint("attempts >= 0", name="ck_push_delivery_attempts"),
+        CheckConstraint("expires_at > created_at", name="ck_push_delivery_expiry"),
+        CheckConstraint(
+            "status IN ('pending', 'sending', 'accepted', 'failed', 'expired', 'cancelled')",
+            name="ck_push_delivery_status",
+        ),
+        CheckConstraint("(status = 'accepted') = (accepted_at IS NOT NULL)", name="ck_push_delivery_accepted"),
+        CheckConstraint("(status = 'sending') = (lease_until IS NOT NULL)", name="ck_push_delivery_lease"),
+        Index("ix_push_delivery_owner", "user_id", "subscription_id"),
+        Index("ix_push_delivery_pending", "next_attempt_at", "id", postgresql_where=text("status = 'pending'")),
+        Index("ix_push_delivery_sending", "lease_until", postgresql_where=text("status = 'sending'")),
+    )
+
+    id = Column(Integer, primary_key=True)
+    notification_id = Column(Integer, ForeignKey("notifications.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(Integer, nullable=False)
+    subscription_id = Column(Integer, nullable=False)
+    status = Column(String(20), nullable=False, server_default="pending")
+    attempts = Column(Integer, nullable=False, server_default="0")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    next_attempt_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    lease_until = Column(DateTime(timezone=True))
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    # Acceptation par le fournisseur, sans garantie de lecture sur le téléphone.
+    accepted_at = Column(DateTime(timezone=True))
+    error_code = Column(String(80))
