@@ -40,6 +40,7 @@ from users import router as users_router
 from admin import router as admin_router
 
 from log import api_log
+from api_errors import install_error_handlers
 
 load_dotenv()
 
@@ -61,6 +62,7 @@ app = FastAPI(
     # Permet d’être servi derrière un préfixe (ex: /api) via le reverse proxy
     root_path=os.getenv("API_ROOT_PATH", "/api"),
 )
+install_error_handlers(app)
 app.title = "NestBoard API"
 app.version = str(os.getenv("APP_VERSION", "Unknown"))
 START_TIME = time.time()
