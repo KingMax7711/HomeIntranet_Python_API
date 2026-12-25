@@ -38,7 +38,7 @@ def digest(db, user_id, house_id, day):
         return
     lots = db.execute(select(FridgeItem.id, Product.name, FridgeItem.expiration_date)
                       .select_from(FridgeItem).join(Fridge).join(Product)
-                      .where(Fridge.house_id == house_id, FridgeItem.archived_at.is_(None),
+                      .where(Fridge.house_id == house_id, Product.house_id == house_id, FridgeItem.archived_at.is_(None),
                              FridgeItem.quantity > 0, FridgeItem.expiration_date <= day + timedelta(days=3))
                       .order_by(FridgeItem.expiration_date, FridgeItem.id)
                       .with_for_update(read=True, of=FridgeItem)).all()

@@ -145,9 +145,9 @@ class NotificationTests(unittest.TestCase):
                 self.send(**opts)
 
     def test_redirects(self):
-        self.sql("INSERT INTO products(id,name) VALUES(1,'test')")
+        self.sql("INSERT INTO products(id,house_id,name) VALUES(1,1,'test'),(2,2,'test')")
         self.sql("INSERT INTO fridges(id,house_id,name) VALUES(1,1,'A'),(2,2,'B')")
-        self.sql("INSERT INTO fridge_items(id,fridge_id,product_id) VALUES(1,1,1),(2,2,1)")
+        self.sql("INSERT INTO fridge_items(id,fridge_id,product_id) VALUES(1,1,1),(2,2,2)")
         self.sql("INSERT INTO shopping_lists(id,house_id,status) VALUES(1,1,'completed')")
         with self.assertRaises(ValueError):
             self.send(kind="fridge.expiry", resource_ids=[1, 2])
@@ -372,7 +372,7 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(client.get(path).json(), service.PREFERENCE_DEFAULTS)
 
     def test_stock_is_opt_in(self):
-        self.sql("INSERT INTO products(id,name) VALUES(1,'test')")
+        self.sql("INSERT INTO products(id,house_id,name) VALUES(1,1,'test'),(2,2,'test')")
         self.sql("INSERT INTO fridges(id,house_id,name) VALUES(1,1,'A')")
         self.sql("INSERT INTO fridge_items(id,fridge_id,product_id) VALUES(1,1,1)")
         self.assertIsNone(self.send(kind="fridge.item", resource_ids=[1]))
@@ -554,7 +554,7 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(client.get(sync).json()["status"], "in_progress")
 
     def test_shopping_notifications(self):
-        self.sql("INSERT INTO products(id,name,fridge_product) VALUES(1,'Lait',true)")
+        self.sql("INSERT INTO products(id,house_id,name,fridge_product) VALUES(1,1,'Lait',true)")
         client = self.event_client()
         service.update_preferences(self.db, 2, {"shopping.created": True})
         path = "/shopping_lists/"
@@ -575,9 +575,9 @@ class NotificationTests(unittest.TestCase):
                                              ("shopping.created", "shopping.active")])
 
     def stock_fixture(self):
-        self.sql("INSERT INTO products(id,name) VALUES(1,'Lait')")
+        self.sql("INSERT INTO products(id,house_id,name) VALUES(1,1,'Lait'),(2,2,'Lait')")
         self.sql("INSERT INTO fridges(id,house_id,name) VALUES(1,1,'A'),(2,1,'B'),(3,2,'C')")
-        self.sql("INSERT INTO fridge_items(fridge_id,product_id,quantity) VALUES(1,1,1),(2,1,2),(3,1,10)")
+        self.sql("INSERT INTO fridge_items(fridge_id,product_id,quantity) VALUES(1,1,1),(2,1,2),(3,2,10)")
         service.update_preferences(self.db, 2, {"fridge.item": True, "shopping.created": True})
         return self.event_client()
 
@@ -662,11 +662,11 @@ class NotificationTests(unittest.TestCase):
         tick(self.db, datetime.fromisoformat(instant + "+00:00"))
 
     def dated_lots(self):
-        self.sql("INSERT INTO products(id,name) VALUES(1,'Lait')")
+        self.sql("INSERT INTO products(id,house_id,name) VALUES(1,1,'Lait'),(2,2,'Lait')")
         self.sql("INSERT INTO fridges(id,house_id,name) VALUES(1,1,'A'),(2,2,'B')")
         self.sql("""INSERT INTO fridge_items(id,fridge_id,product_id,quantity,expiration_date) VALUES
             (1,1,1,1,'2026-03-30'), (2,1,1,1,'2026-03-26'), (3,1,1,1,NULL),
-            (4,1,1,1,'2026-04-15'), (5,2,1,1,'2026-03-27'), (6,1,1,1,'2026-03-27')""")
+            (4,1,1,1,'2026-04-15'), (5,2,2,1,'2026-03-27'), (6,1,1,1,'2026-03-27')""")
         self.sql("UPDATE fridge_items SET archived_at=now() WHERE id=6")
 
     def test_schedule_api(self):

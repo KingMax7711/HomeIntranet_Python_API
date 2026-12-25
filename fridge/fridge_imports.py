@@ -42,7 +42,7 @@ def eligible(db, house_id):
         .join(ShoppingList, ShoppingList.id == Article.shopping_list_id)
         .join(Product, Product.id == Article.product_id)
         .outerjoin(FridgeImport, FridgeImport.shopping_list_item_id == Article.id)
-        .filter(ShoppingList.house_id == house_id, ShoppingList.status == "completed",
+        .filter(Product.house_id == house_id, ShoppingList.house_id == house_id, ShoppingList.status == "completed",
                 Article.status == "found", Article.quantity > 0, Product.fridge_product.is_(True),
                 or_(FridgeImport.id.is_(None), FridgeImport.status == "ignored"))
     )

@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request, Response
 from sqlalchemy import Date
 from database import SessionLocal
 from sqlalchemy.orm import Session
+from shopping.catalogue import catalogue
 from models import Product, Mall, Category, ShoppingList, ShoppingListItem, Users, House
 from typing import List, Annotated
 from pydantic import BaseModel, ConfigDict
@@ -127,7 +128,7 @@ async def get_current_shopping_list_view(db: db_dependency, current_user: Users 
     
     mall = None
     if shopping_list.mall_id is not None:
-        mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first()
+        mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first()
 
     house = None
     if shopping_list.house_id is not None:
@@ -140,7 +141,7 @@ async def get_current_shopping_list_view(db: db_dependency, current_user: Users 
         product = None
         catalog_price = None
         if item.product_id is not None:
-            product = db.query(Product).filter(Product.id == item.product_id).first()
+            product = catalogue(db, Product, current_user.house_id).filter(Product.id == item.product_id).first()
             catalog_price = product.default_price if product else None
 
         if item.comment is not None and product is not None:
@@ -156,7 +157,7 @@ async def get_current_shopping_list_view(db: db_dependency, current_user: Users 
 
         category = None
         if product and product.category_id is not None:
-            category = db.query(Category).filter(Category.id == product.category_id).first()
+            category = catalogue(db, Category, current_user.house_id).filter(Category.id == product.category_id).first()
             if category:
                 product.category = category.name # type: ignore
         
@@ -200,7 +201,7 @@ async def get_last_shopping_list_view(db: db_dependency, current_user: Users = D
     # On réutilise la même logique que pour la liste courante
     mall = None
     if shopping_list.mall_id is not None:
-        mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first()
+        mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first()
 
     house = None
     if shopping_list.house_id is not None:
@@ -212,7 +213,7 @@ async def get_last_shopping_list_view(db: db_dependency, current_user: Users = D
         product = None
         catalog_price = None
         if item.product_id is not None:
-            product = db.query(Product).filter(Product.id == item.product_id).first()
+            product = catalogue(db, Product, current_user.house_id).filter(Product.id == item.product_id).first()
             catalog_price = product.default_price if product else None
         
         user = None
@@ -225,7 +226,7 @@ async def get_last_shopping_list_view(db: db_dependency, current_user: Users = D
 
         category = None
         if product and product.category_id is not None:
-            category = db.query(Category).filter(Category.id == product.category_id).first()
+            category = catalogue(db, Category, current_user.house_id).filter(Category.id == product.category_id).first()
             if category:
                 product.category = category.name # type: ignore
         
@@ -286,7 +287,7 @@ async def get_last_shopping_list_recap(db: db_dependency, current_user: Users = 
 
     mall = None
     if shopping_list.mall_id is not None:
-        mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first()
+        mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first()
 
     house = None
     if shopping_list.house_id is not None:

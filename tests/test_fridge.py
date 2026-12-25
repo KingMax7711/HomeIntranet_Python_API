@@ -99,10 +99,11 @@ class FridgeTests(IsolatedAsyncioTestCase):
                 prefs.Preference(**value)
 
     def test_preference_scope(self):
-        self.db.query.return_value.filter_by.return_value.first.return_value = None
+        self.db.query.return_value.filter_by.return_value.first.side_effect = [object(), None]
         with self.assertRaises(HTTPException):
             prefs.save_preferences(5, prefs.Preference(default_fridge_id=9), self.db, self.user)
-        self.db.query.return_value.filter_by.assert_called_once_with(id=9, house_id=1)
+        self.db.query.return_value.filter_by.assert_any_call(id=5, house_id=1)
+        self.db.query.return_value.filter_by.assert_any_call(id=9, house_id=1)
         self.db.commit.assert_not_called()
 
     def test_preference_upsert(self):

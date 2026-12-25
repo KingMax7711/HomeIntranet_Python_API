@@ -62,8 +62,8 @@ class SyncTests(TestCase):
         self.addCleanup(db.close)
         db.connection = MagicMock()
         with engine.begin() as conn:
-            conn.exec_driver_sql("CREATE TABLE products (id INTEGER, name TEXT)")
-            conn.exec_driver_sql("INSERT INTO products VALUES (1,'Lait'),(2,'Yaourt'),(3,'Beurre')")
+            conn.exec_driver_sql("CREATE TABLE products (id INTEGER, name TEXT, house_id INTEGER)")
+            conn.exec_driver_sql("INSERT INTO products VALUES (1,'Lait',3),(2,'Yaourt',3),(3,'Beurre',3)")
             conn.exec_driver_sql("CREATE TABLE fridges (id INTEGER, house_id INTEGER)")
             conn.exec_driver_sql("CREATE TABLE fridge_items (fridge_id INTEGER, product_id INTEGER, "
                                  "tracking_mode TEXT, expiration_date DATE, archived_at TEXT)")

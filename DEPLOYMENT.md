@@ -93,9 +93,10 @@ nb_dump() {
   mv "$archive.partial" "$archive"
   sha256sum "$archive" > "$archive.sha256"
 }
-counts='SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM houses), (SELECT count(*) FROM products), (SELECT count(*) FROM shopping_lists), (SELECT count(*) FROM shopping_list_items)'
+counts='SELECT (SELECT count(*) FROM products), (SELECT count(*) FROM categories), (SELECT count(*) FROM malls), (SELECT count(*) FROM users), (SELECT count(*) FROM houses), (SELECT count(*) FROM shopping_lists), (SELECT count(*) FROM shopping_list_items)'
 nb_sql 'SELECT version_num FROM alembic_version' | tee "$B/before.rev"
 test "$(cat "$B/before.rev")" = ecad5a5a6357
+test "$(nb_sql 'SELECT id FROM houses')" = 1
 nb_dump "$B/rehearsal.dump"
 ```
 
@@ -139,7 +140,7 @@ docker compose build frontend
 docker run --rm --network none nestboard-backend:latest alembic heads
 ```
 
-Attendre une seule tête `f1d94245db26`. Si la construction échoue, l’ancienne application reste en service. Corriger avant de continuer.
+Attendre une seule tête `d4e71769fa78`. Si la construction échoue, l’ancienne application reste en service. Corriger avant de continuer.
 
 ### Clés de production et montage
 
@@ -205,9 +206,15 @@ nb_rehearse() (
 nb_rehearse
 ```
 
-Exiger `f1d94245db26`, aucune différence de compteurs et aucune opération Alembic supplémentaire. Si un contrôle échoue, garder les anciens services et examiner l’erreur. Le test utilise un rôle temporaire privilégié. Il ne valide pas les droits du rôle réel sur le VPS.
+Exiger `d4e71769fa78`, aucune différence de compteurs et aucune opération Alembic supplémentaire. Si un contrôle échoue, garder les anciens services et examiner l’erreur. Le test utilise un rôle temporaire privilégié. Il ne valide pas les droits du rôle réel sur le VPS.
 
-Les huit révisions attendues sont `fe7bfeb5d119`, `f3616a2a49d8`, `559f0330640a`, `5064c33ee504`, `3c6568690919`, `7dbd60af3a3f`, `2e1729ea4bcf` et `f1d94245db26`. La répétition ne doit jamais exécuter `alembic revision`.
+Les onze révisions attendues sont `fe7bfeb5d119`, `f3616a2a49d8`, `559f0330640a`, `5064c33ee504`, `3c6568690919`, `7dbd60af3a3f`, `2e1729ea4bcf`, `f1d94245db26`, `ebdac8dc2a2b`, `4396a5b6c650` et `d4e71769fa78`. La répétition ne doit jamais exécuter `alembic revision`.
+
+### Catalogue par maison
+
+Pour cette livraison le VPS doit toujours avoir une seule maison (ID 1). Les produits, catégories et magasins lui sont attribués, sans changement de leurs identifiants. Si un autre foyer est apparu, suspendre et analyser les usages avant de poursuivre. Sur une base avec plusieurs maisons, la révision de données exige une destination explicite et refuse les références d’un autre foyer. Ne pas réutiliser le choix de développement sur le VPS.
+
+Après cette migration, une ancienne API exposerait à nouveau un catalogue global. Ne jamais la relancer sur le nouveau schéma. Les anciens index uniques peuvent également empêcher le downgrade une fois des homonymes créés entre maisons. Utiliser la restauration séparée décrite plus bas.
 
 ### Confirmer la cible avant la coupure
 
@@ -238,6 +245,7 @@ Prévenir le foyer, fermer les sessions actives et suspendre toute autre écritu
 
 ```bash
 docker compose stop frontend backend
+test "$(nb_sql 'SELECT id FROM houses')" = 1
 nb_sql "$counts" > "$B/final.before"
 nb_dump "$B/final.dump"
 sha256sum -c "$B/final.dump.sha256"
@@ -248,8 +256,9 @@ Sauvegarder cette archive chiffrée hors VPS avant la migration. Ne pas partager
 ```bash
 test "$(nb_sql 'SELECT version_num FROM alembic_version')" = "$(cat "$B/before.rev")"
 docker compose run --rm --no-deps -T backend alembic upgrade head
-test "$(nb_sql 'SELECT version_num FROM alembic_version')" = f1d94245db26
+test "$(nb_sql 'SELECT version_num FROM alembic_version')" = d4e71769fa78
 docker compose run --rm --no-deps -T backend alembic check
+test "$(nb_sql 'SELECT count(*) FROM (SELECT house_id FROM products UNION ALL SELECT house_id FROM categories UNION ALL SELECT house_id FROM malls) c WHERE house_id IS DISTINCT FROM 1')" = 0
 nb_sql "$counts" > "$B/final.after"
 diff -u "$B/final.before" "$B/final.after"
 docker compose up -d --no-deps --no-build --force-recreate backend frontend
