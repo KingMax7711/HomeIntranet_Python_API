@@ -143,7 +143,7 @@ def save_preferences(changes: dict[str, StrictBool | StrictStr], db: db_dependen
 def list_notifications(
     db: db_dependency, user: CurrentUser,
     unread_only: bool = False,
-    module: Literal["fridge", "shopping", "house"] | None = None,
+    module: Literal["fridge", "shopping", "house", "release"] | None = None,
     offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
 ) -> InboxPage:

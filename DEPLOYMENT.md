@@ -128,19 +128,26 @@ WEB_PUSH_KEYS_FILE=/run/secrets/nestboard-push.json
 VAPID_SUBJECT=https://nestboard.fr
 ```
 
-Dans `frontend/.env.production`, conserver `VITE_API_URL=/api` et ajouter `VITE_REACT_APP_VERSION` avec la même valeur que `APP_VERSION`. Sinon le pied de page affiche « dev ». Ces valeurs sont publiques et lues à la compilation. Ne placer aucun secret dans le frontend.
+Dans `frontend/.env.production`, conserver `VITE_API_URL=/api`. Le nouveau frontend lit la version publique du backend dans `GET /api/users/me` après connexion. `APP_VERSION` règle le numéro affiché. Vérifier après déploiement que le pied de page correspond à la version choisie.
+
+**Avant la livraison de la 1.2.0**, dater la fiche « Des courses au frigo » et l’enregistrer dans `frontend/app/releases/index.ts` depuis les sources de développement. Suivre `frontend/app/releases/README.md` et exécuter son contrôle `NESTBOARD_RELEASE=1.2.0` avant la fusion vers `main`. Le build de production exclut le brouillon `next.ts`. Si la fiche manque, le numéro apparaît mais le tour ne se déclenche pas. Après déploiement, vérifier les notes sur `/whats_new` avec un compte de test et confirmer que la clé `preview` est refusée par l’API.
+
+`VITE_REACT_APP_VERSION` reste facultative pour une ancienne API qui ne renvoie pas le champ `app_version`. Cette valeur de secours sert uniquement à l’affichage. Les notes sont livrées dans le frontend et doivent correspondre à la version de l’API. Ne placer aucun secret dans le frontend.
+
+La révision autogénérée `22c54a885535` suit `d4e71769fa78`. Elle crée uniquement la table `user_release_discoveries`, vide à l’installation. Son retour arrière supprimerait toutes les progressions. Conserver la sauvegarde PostgreSQL préalable et utiliser la procédure de restauration séparée en cas de problème. Déployer l’API migrée avant le frontend. Aucune nouvelle variable n’est nécessaire.
+
+Pour une version avec visite guidée, vérifier avec deux comptes de test que « Plus tard » retrouve la bonne étape après actualisation et que terminer la visite ne change rien pour l’autre compte. Le brouillon `preview` est réservé au développement et ne doit pas être accepté en production.
 
 ```bash
 grep -qx 'VITE_API_URL=/api' frontend/.env.production
 grep -qx 'WEB_PUSH_ENABLED=false' backend/.env.production
 grep -E '^APP_VERSION=' backend/.env.production
-grep -E '^VITE_REACT_APP_VERSION=' frontend/.env.production
 docker compose build backend
 docker compose build frontend
 docker run --rm --network none nestboard-backend:latest alembic heads
 ```
 
-Attendre une seule tête `d4e71769fa78`. Si la construction échoue, l’ancienne application reste en service. Corriger avant de continuer.
+Attendre une seule tête `22c54a885535`. Si la construction échoue, l’ancienne application reste en service. Corriger avant de continuer.
 
 ### Clés de production et montage
 
@@ -206,9 +213,9 @@ nb_rehearse() (
 nb_rehearse
 ```
 
-Exiger `d4e71769fa78`, aucune différence de compteurs et aucune opération Alembic supplémentaire. Si un contrôle échoue, garder les anciens services et examiner l’erreur. Le test utilise un rôle temporaire privilégié. Il ne valide pas les droits du rôle réel sur le VPS.
+Exiger `22c54a885535`, aucune différence de compteurs et aucune opération Alembic supplémentaire. Si un contrôle échoue, garder les anciens services et examiner l’erreur. Le test utilise un rôle temporaire privilégié. Il ne valide pas les droits du rôle réel sur le VPS.
 
-Les onze révisions attendues sont `fe7bfeb5d119`, `f3616a2a49d8`, `559f0330640a`, `5064c33ee504`, `3c6568690919`, `7dbd60af3a3f`, `2e1729ea4bcf`, `f1d94245db26`, `ebdac8dc2a2b`, `4396a5b6c650` et `d4e71769fa78`. La répétition ne doit jamais exécuter `alembic revision`.
+Les douze révisions attendues sont `fe7bfeb5d119`, `f3616a2a49d8`, `559f0330640a`, `5064c33ee504`, `3c6568690919`, `7dbd60af3a3f`, `2e1729ea4bcf`, `f1d94245db26`, `ebdac8dc2a2b`, `4396a5b6c650`, `d4e71769fa78` et `22c54a885535`. La répétition ne doit jamais exécuter `alembic revision`.
 
 ### Catalogue par maison
 
@@ -256,7 +263,7 @@ Sauvegarder cette archive chiffrée hors VPS avant la migration. Ne pas partager
 ```bash
 test "$(nb_sql 'SELECT version_num FROM alembic_version')" = "$(cat "$B/before.rev")"
 docker compose run --rm --no-deps -T backend alembic upgrade head
-test "$(nb_sql 'SELECT version_num FROM alembic_version')" = d4e71769fa78
+test "$(nb_sql 'SELECT version_num FROM alembic_version')" = 22c54a885535
 docker compose run --rm --no-deps -T backend alembic check
 test "$(nb_sql 'SELECT count(*) FROM (SELECT house_id FROM products UNION ALL SELECT house_id FROM categories UNION ALL SELECT house_id FROM malls) c WHERE house_id IS DISTINCT FROM 1')" = 0
 nb_sql "$counts" > "$B/final.after"
@@ -367,7 +374,7 @@ Attendre le démarrage, vérifier les logs, la connexion et les données des cou
 
 1. Vérifier les deux `main` approuvées, l’état des dépôts, le nom de la base réellement utilisée et la sauvegarde hors VPS. Créer un nouveau dossier `B` et conserver les références et configurations comme à l’étape 2.
 2. Examiner les migrations de la livraison. Actualiser les révisions attendues et les contrôles métier. Les identifiants de ce guide sont propres à la première bascule.
-3. Mettre à jour les deux dépôts en avance rapide, ajuster les deux versions, conserver les clés et le réglage push choisi. Construire successivement backend et frontend. Ne jamais régénérer les clés à chaque build.
+3. Mettre à jour les deux dépôts en avance rapide, ajuster `APP_VERSION` et vérifier la fiche correspondante dans le frontend, conserver les clés et le réglage push choisi. Construire successivement backend et frontend. Ne jamais régénérer les clés à chaque build.
 4. Si le schéma évolue, répéter sur une copie, prévoir une coupure, sauvegarder après arrêt des écritures et vérifier avant réouverture. Même sans migration, sauvegarder avant intervention.
 5. Recréer uniquement les services concernés avec `--no-deps --no-build`, recharger Nginx après validation et contrôler le site. Noter date, versions Git, images, révision, sauvegarde et résultat.
 
@@ -378,7 +385,7 @@ Attendre le démarrage, vérifier les logs, la connexion et les données des cou
 | 502 après remplacement | État des conteneurs, logs, `proxy-net`, puis `nginx -t` et rechargement du proxy partagé |
 | 429 pendant les essais | Attendre avant de réessayer. Nginx limite l’authentification à 2 requêtes/s et l’API à 10 par IP avec tolérance de rafales. |
 | Page HTML à la place du worker | Vérifier le contenu de `/sw.js`, le type MIME et le build frontend |
-| Version « dev » | Définir `VITE_REACT_APP_VERSION` avant de reconstruire le frontend |
+| Version absente ou inattendue | Vérifier `APP_VERSION` dans la configuration du backend et recréer son conteneur après modification. Actualiser la session et contrôler le pied de page. |
 | Push indisponible | Vérifier montage en lecture seule, droits, contact, chargement des clés, puis état de l’abonnement et préférences |
 | Migration en erreur | Garder les applications arrêtées, relever la révision et l’erreur sans divulguer de secrets, comparer à la répétition |
 | Build interrompu | Vérifier RAM, disque et journaux système. Ne pas purger les images de secours. |

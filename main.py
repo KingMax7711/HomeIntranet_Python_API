@@ -37,6 +37,7 @@ from fridge.fridge_imports import router as fridge_imports_router
 from fridge.fridge_preferences import router as fridge_preferences_router
 from fridge.fridge_items_view import router as fridge_items_view_router
 from users import router as users_router
+from release_discovery import router as discovery_router
 from admin import router as admin_router
 
 from log import api_log
@@ -85,6 +86,7 @@ app.include_router(shopping_list_globals_router)
 app.include_router(product_recurrences_router)
 app.include_router(shopping_list_history_router)
 app.include_router(users_router)
+app.include_router(discovery_router)
 app.include_router(fridges_router)
 app.include_router(fridge_items_router)
 app.include_router(fridge_preferences_router)

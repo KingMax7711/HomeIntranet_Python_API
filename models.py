@@ -25,6 +25,22 @@ class Users(Base):
     accepted_cgu = Column(Boolean, default=False, nullable=False, server_default="false")
     accepted_privacy = Column(Boolean, default=False, nullable=False, server_default="false")
 
+class UserReleaseDiscovery(Base):
+    __tablename__ = "user_release_discoveries"
+    __table_args__ = (
+        CheckConstraint("status IN ('seen', 'paused', 'completed')", name="ck_discovery_status"),
+        CheckConstraint("step_id IS NULL OR status = 'paused'", name="ck_discovery_step"),
+        CheckConstraint("revision > 0", name="ck_discovery_revision"),
+    )
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    release_key = Column(String(64), primary_key=True)
+    status = Column(String(12), nullable=False)
+    step_id = Column(String(64), nullable=True)
+    revision = Column(Integer, nullable=False, server_default="1")
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class House(Base):
     __tablename__ = "houses"
 

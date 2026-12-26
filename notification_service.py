@@ -143,6 +143,33 @@ def publish(db: Session, *, house_id: int, kind: str, title: str, message: str,
     return notification_id
 
 
+def notify_release(db: Session, user: Users, release_key: str):
+    """Annonce personnelle liée au foyer courant, sans envoi dans la file push."""
+    preview = release_key == "preview"
+    notification_id = db.scalar(pg_insert(Notification).values(
+        house_id=user.house_id, type="release.published", module="release",
+        event_key=f"release:{release_key}:{user.id}",
+        title="Du nouveau dans NestBoard",
+        message="Aperçu de la prochaine version." if preview else f"Découvre les nouveautés de la version {release_key}.",
+        target="release.notes",
+        payload={} if preview else {"version": [int(n) for n in release_key.split(".")]},
+    ).on_conflict_do_nothing(constraint="uq_notifications_house_event").returning(Notification.id))
+    if notification_id is not None:
+        db.execute(insert(Recipient).values(notification_id=notification_id, user_id=user.id))
+
+
+def read_release(db: Session, user: Users, release_key: str):
+    notification_id = select(Notification.id).where(
+        Notification.house_id == user.house_id,
+        Notification.type == "release.published",
+        Notification.event_key == f"release:{release_key}:{user.id}",
+    )
+    db.execute(update(Recipient).where(
+        Recipient.user_id == user.id, Recipient.notification_id.in_(notification_id),
+        Recipient.read_at.is_(None), Recipient.dismissed_at.is_(None),
+    ).values(read_at=func.now()))
+
+
 def _visible(user_id):
     house = select(Users.house_id).where(Users.id == user_id).scalar_subquery()
     return (

@@ -38,6 +38,11 @@ class UserPublic(BaseModel):
     house_id: int | None = None
     model_config = ConfigDict(from_attributes=True)
 
+class SessionProfile(UserPublic):
+    # Métadonnée de la session, indépendante du modèle SQLAlchemy.
+    app_version: str | None = None
+
+
 class UserUpdate(BaseModel):
     first_name: Optional[str] = None
     last_name: Optional[str] = None
@@ -47,7 +52,7 @@ class UserUpdatePassword(BaseModel):
     new_password: str
 
 
-@router.get("/me", response_model=UserPublic)
+@router.get("/me", response_model=SessionProfile)
 async def read_user_me(current_user: Annotated[Users, Depends(get_current_user)], request: Request):
     user_id: Optional[int] = cast(Optional[int], getattr(current_user, "id", None))
     email: Optional[str] = cast(Optional[str], getattr(current_user, "email", None))
@@ -60,7 +65,12 @@ async def read_user_me(current_user: Annotated[Users, Depends(get_current_user)]
         tags=["users", "me"],
         correlation_id=request.headers.get("x-correlation-id"),
     )
-    return current_user
+    profile = SessionProfile.model_validate(current_user)
+    version = request.app.version.strip()
+    if version and version.lower() != "unknown":
+        profile.app_version = version
+    return profile
+
 
 @router.post("/update", response_model=UserPublic)
 async def update_user_me(user_update: UserUpdate, db: db_dependency, current_user: Annotated[Users, Depends(get_current_user)], request: Request):
