@@ -220,7 +220,7 @@ async def update_shopping_list_item_status(shopping_list_item_id: int, new_statu
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't have access to this shopping list") 
     autorized_statuses = ["pending", "found", "not_found", "given_up"]
     if new_status not in autorized_statuses:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Status must be one of {autorized_statuses}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choisis un état valide pour cet article.")
     db_shopping_list_item.status = new_status # type: ignore
     increment_current_list_version(db, shopping_list_id=db_shopping_list_item.shopping_list_id) #type: ignore
     db.commit()
