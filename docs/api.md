@@ -53,6 +53,10 @@ Contrôler le service et la disponibilité de PostgreSQL.
 
 Inscrire un utilisateur, établir ou renouveler sa session, modifier le profil et terminer les sessions.
 
+Le champ `token_type` **de la réponse HTTP** reste `bearer`. Dans les JWT signés, `token_type` vaut `access` pour l’accès aux routes protégées (15 minutes) ou `refresh` pour le cookie HttpOnly présenté à `POST /auth/refresh` (30 jours). Le serveur vérifie la signature, l’usage, l’expiration, le compte et la version de session. Le client traite ces jetons comme des valeurs opaques.
+
+Un ancien jeton sans type, incomplet, expiré ou présenté pour le mauvais usage renvoie `401`. En cas de refus du renouvellement, terminer la session locale et proposer la connexion. Un jeton dont la version de session a été révoquée renvoie `403`. Un refus métier `403` sur une autre ressource ne signifie pas nécessairement que la session a pris fin.
+
 ### [auth.py](../auth.py)
 
 | Méthode | Chemin | Fonction |

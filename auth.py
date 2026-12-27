@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta
+from time import time
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 from starlette import status
 from database import SessionLocal
@@ -61,17 +62,61 @@ def get_db():
 
 db_dependency = Annotated[Session, Depends(get_db)]
 
-# ---------- utils tokens ----------
-def _create_token(payload: dict, expires_delta: timedelta) -> str:
-    to_encode = payload.copy()
-    to_encode["exp"] = datetime.utcnow() + expires_delta
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+TokenUse = Literal["access", "refresh"]
+
+
+class _SessionClaims(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+
+    sub: str = Field(min_length=1)
+    id: int = Field(gt=0)
+    ver: int = Field(ge=0)
+    exp: int
+    token_type: TokenUse
+
+
+def _create_token(email: str, user_id: int, version: int, use: TokenUse) -> str:
+    lifetime = (timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES) if use == "access"
+                else timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS))
+    return jwt.encode({
+        "sub": email, "id": user_id, "ver": version,
+        "token_type": use, "exp": datetime.utcnow() + lifetime,
+    }, SECRET_KEY, algorithm=ALGORITHM)
+
 
 def create_access_token(email: str, user_id: int, token_version: int) -> str:
-    return _create_token({"sub": email, "id": user_id, "ver": token_version}, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
+    return _create_token(email, user_id, token_version, "access")
+
 
 def create_refresh_token(email: str, user_id: int, token_version: int) -> str:
-    return _create_token({"sub": email, "id": user_id, "ver": token_version}, timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS))
+    return _create_token(email, user_id, token_version, "refresh")
+
+
+def _session_user(db: Session, token: str, expected: TokenUse) -> Users:
+    # Le type attendu est imposé par la route. Les anciens JWT sans type sont refusés.
+    invalid = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials" if expected == "access" else "Invalid refresh token",
+        headers={"WWW-Authenticate": "Bearer"} if expected == "access" else None,
+    )
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require_exp": True})
+        claims = _SessionClaims.model_validate(payload)
+    except (JWTError, ValidationError, TypeError, ValueError, OverflowError):
+        raise invalid from None
+
+    if claims.token_type != expected or claims.exp <= time():
+        raise invalid
+    user = db.query(Users).filter(Users.id == claims.id, Users.email == claims.sub).first()
+    if user is None:
+        raise invalid
+    if claims.ver != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token version invalidated" if expected == "access" else "Refresh token invalidated",
+        )
+    return user
+
 
 def add_new_user(db: Session, user: Users):
     # Les anciens comptes sans réglages gardent le masquage par défaut.
@@ -127,24 +172,7 @@ async def refresh_access_token(request: Request, db: db_dependency):
     if not rt:
         raise HTTPException(status_code=401, detail="No refresh token")
 
-    try:
-        payload = jwt.decode(rt, SECRET_KEY, algorithms=[ALGORITHM])
-        email = payload.get("sub")
-        user_id = payload.get("id")
-        ver = payload.get("ver")
-        if not email or not user_id:
-            raise JWTError("invalid payload")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid refresh token")
-
-    user = db.query(Users).filter(Users.id == user_id, Users.email == email).first()
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found for refresh")
-
-    # Vérifier la version stockée
-    if ver is None or ver != user.token_version:  # type: ignore
-        raise HTTPException(status_code=403, detail="Refresh token invalidated")
-
+    user = _session_user(db, rt, "refresh")
     new_access = create_access_token(user.email, user.id, user.token_version) # type: ignore
     api_log("token.refresh", level="INFO", request=request, tags=["auth", "refresh"], user_id=user.id,email=user.email, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
     return {"access_token": new_access, "token_type": "bearer"}
@@ -210,33 +238,6 @@ async def logout():
     resp.delete_cookie("refresh_token", path="/")
     return resp
 
-# ---------- get_current_user : Lit l'acces Token et renvoie l'utilisateur ----------
+
 async def get_current_user(token: Annotated[str, Depends(oauth2_bearer)], db: db_dependency):
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        email: str = payload.get("sub") # type: ignore
-        user_id: int = payload.get("id") # type: ignore
-        ver: int | None = payload.get("ver") # type: ignore
-        if email is None or user_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-    except JWTError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    user = db.query(Users).filter(Users.email == email, Users.id == user_id).first()
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    # Optionnel : vérifier version pour les access tokens si on veut force logout global
-    if ver is not None and ver != user.token_version:  # type: ignore
-        raise HTTPException(status_code=403, detail="Token version invalidated")
-    return user
+    return _session_user(db, token, "access")
