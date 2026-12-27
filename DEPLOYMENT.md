@@ -115,7 +115,7 @@ nano backend/.env.production
 nano frontend/.env.production
 ```
 
-Garder la configuration PostgreSQL, `SECRET_KEY` et `DEFAULT_ADMIN_PASSWORD` existants. Vérifier que les valeurs de production sont définies. Le backend reçoit son environnement via `env_file: ./backend/.env.production`. Le fichier `.env` racine reste dédié à PostgreSQL. Ne pas modifier le nom du projet Compose.
+Conserver la configuration PostgreSQL et la valeur exacte de `SECRET_KEY` pour préserver les sessions. La vérification ci-dessous refuse une clé absente, vide ou composée uniquement d’espaces. Elle ne détecte pas un remplacement de clé. `DEFAULT_ADMIN_PASSWORD` est obligatoire uniquement si la table `users` est vide. Son absence dans ce cas interrompt le démarrage de FastAPI avant les tâches planifiées. Les comptes existants conservent leur mot de passe. Le backend reçoit son environnement via `env_file: ./backend/.env.production`. Le fichier `.env` racine reste dédié à PostgreSQL. Ne pas modifier le nom du projet Compose.
 
 Dans `backend/.env.production`, mettre `APP_VERSION` à la version publiée décidée pour cette livraison. Ajouter ou remplacer les lignes suivantes, une seule occurrence par clé.
 
@@ -143,6 +143,7 @@ grep -qx 'VITE_API_URL=/api' frontend/.env.production
 grep -qx 'WEB_PUSH_ENABLED=false' backend/.env.production
 grep -E '^APP_VERSION=' backend/.env.production
 docker compose build backend
+docker compose run --rm --no-deps -T backend python -m startup_config
 docker compose build frontend
 docker run --rm --network none nestboard-backend:latest alembic heads
 ```
@@ -242,7 +243,10 @@ with engine.connect() as conn:
     ).one()
     if list(row) != sys.argv[1:]:
         raise SystemExit("Cible ou révision inattendue. Arrêter la procédure.")
-    print("Cible PostgreSQL vérifiée")
+    if not conn.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM users)").scalar_one():
+        from startup_config import require_setting
+        require_setting("DEFAULT_ADMIN_PASSWORD")
+    print("Cible PostgreSQL et configuration de démarrage vérifiées")
 PY
 ```
 
@@ -271,7 +275,7 @@ diff -u "$B/final.before" "$B/final.after"
 docker compose up -d --no-deps --no-build --force-recreate backend frontend
 ```
 
-Le script de démarrage relance `alembic upgrade head`. Sur une base déjà à jour, cette commande n’ajoute rien. Vérifier les logs localement, sans copier de données personnelles.
+Le script de démarrage vérifie la clé avant de relancer `alembic upgrade head`. Les commandes Alembic lancées manuellement sont indépendantes de ce script. Sur une base déjà à jour, cette commande n’ajoute rien. Vérifier les logs localement, sans copier de données personnelles.
 
 ```bash
 nb_check() {

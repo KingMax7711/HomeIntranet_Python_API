@@ -13,6 +13,7 @@ from jose import JWTError, jwt
 from dotenv import load_dotenv
 import os
 from log import api_log
+from startup_config import require_setting
 from typing import Literal, cast
 
 load_dotenv()
@@ -22,7 +23,7 @@ router = APIRouter(
     tags=["auth"]
 )
 
-SECRET_KEY = str(os.getenv("SECRET_KEY"))
+SECRET_KEY = require_setting("SECRET_KEY")
 ALGORITHM = "HS256"
 
 ACCESS_TOKEN_EXPIRE_MINUTES = 15

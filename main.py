@@ -42,6 +42,7 @@ from admin import router as admin_router
 
 from log import api_log
 from api_errors import install_error_handlers
+from startup_config import StartupConfigurationError, require_setting
 
 load_dotenv()
 
@@ -52,6 +53,9 @@ async def lifespan(app: FastAPI):
     # Créer un admin par défaut si la base est vide
     try:
         create_default_admin_user()
+    except StartupConfigurationError:
+        # La configuration initiale doit être corrigée avant de servir des requêtes.
+        raise
     except Exception as e:
         api_log("app.startup.default_admin.failed", level="ERROR", data={"error": type(e).__name__})
     async with scheduler(), push_worker():
@@ -167,7 +171,7 @@ def create_default_admin_user():
     try:
         user_count = db.query(Users).count()
         if user_count == 0:
-            default_admin_password = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin")
+            default_admin_password = require_setting("DEFAULT_ADMIN_PASSWORD")
             default_admin = Users(
                 first_name="admin",
                 last_name="default",
