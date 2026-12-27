@@ -47,7 +47,14 @@ class House(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True)
     fridge_tracking_started_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    invitation_expires_at = Column(DateTime(timezone=True), nullable=True)
+    # Empreinte du code à usage unique. Une échéance absente invalide les anciens codes.
     invitation_code = Column(String, index=True, unique=True, nullable=True)
+
+    def revoke_invitation(self) -> None:
+        self.invitation_code = None
+        self.invitation_expires_at = None
+
 
 class Category(Base):
     __tablename__ = "categories"

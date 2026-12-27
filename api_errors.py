@@ -26,7 +26,7 @@ _MESSAGES = {
     "House not found": ("house_not_found", "Maison introuvable."),
     "User already belongs to a house": ("already_member", "Tu fais déjà partie d’une maison."),
     "This user is not in a house": ("not_member", "Cet utilisateur ne fait partie d’aucune maison."),
-    "Invalid invitation code": ("invalid_invitation", "Code d’invitation invalide. Vérifie le code et réessaie."),
+    "Invalid invitation code": ("invalid_invitation", "Ce code est invalide, expiré ou déjà utilisé. Demande une nouvelle invitation."),
     "Category must provide either 'id' or 'name'": ("category_required", "Choisis une catégorie ou indique son nom."),
     "Category name cannot be empty": ("category_name_required", "Indique le nom de la catégorie."),
     "Category not found": ("category_not_found", "Catégorie introuvable."),

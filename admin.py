@@ -48,7 +48,6 @@ class UserAdminView(BaseModel):
 class HouseAdminView(BaseModel):
     id: int
     name: str
-    invitation_code: str | None = None
     members: List[UserAdminView] = []
 
 class ResetPasswordResponse(BaseModel):
@@ -86,7 +85,6 @@ async def get_all_houses(db: db_dependency):
         house_view = HouseAdminView(
             id=house.id, #type: ignore
             name=house.name, #type: ignore
-            invitation_code=house.invitation_code,  #type: ignore
             members=member_views
         )
         house_views.append(house_view)
@@ -102,7 +100,6 @@ async def get_house(house_id: int, db: db_dependency):
     return HouseAdminView(
         id=house.id, #type: ignore
         name=house.name, #type: ignore
-        invitation_code=house.invitation_code,  #type: ignore
         members=member_views
     )
 
@@ -123,9 +120,10 @@ async def kick_user_from_house(user_id: int, db: db_dependency, owner: Users = D
     user = db.query(Users).filter(Users.id == user_id).with_for_update().first()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    house = db.query(House).filter(House.id == user.house_id).first()
+    house = db.query(House).filter(House.id == user.house_id).with_for_update().first()
     if house is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This user is not in a house")
+    house.revoke_invitation()
     membership(db, user, joined=False, moderator_id=owner.id)
     user.house_id = None #type: ignore
     db.commit()
@@ -140,10 +138,10 @@ async def kick_user_from_house(user_id: int, db: db_dependency, owner: Users = D
 
 @router.post("/reset_invitations/{house_id}", response_model=str)
 async def reset_invitations(house_id: int, db: db_dependency):
-    house = db.query(House).filter(House.id == house_id).first()
+    house = db.query(House).filter(House.id == house_id).with_for_update().first()
     if house is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="House not found")
-    house.invitation_code = None #type: ignore
+    house.revoke_invitation()
     db.commit()
     db.refresh(house)
     return f"Invitations for house {house.name} have been reset."

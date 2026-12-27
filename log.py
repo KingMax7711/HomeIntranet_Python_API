@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from urllib.parse import unquote
 from logging.handlers import TimedRotatingFileHandler
 import os
 from pathlib import Path
@@ -21,6 +22,21 @@ def set_correlation_id(correlation_id: Optional[str]) -> None:
 
 def get_correlation_id() -> Optional[str]:
     return _correlation_id_ctx.get()
+
+
+def _safe_access_path(record: logging.LogRecord) -> bool:
+    # Uvicorn transmet (client, méthode, chemin avec query, version, statut).
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+        path = args[2].partition("?")[0]
+        if "/houses/join/" in unquote(path):
+            path = "/houses/join/{invitation_code}"
+        record.args = (*args[:2], path, *args[3:])
+    return True
+
+
+def protect_access_logs() -> None:
+    logging.getLogger("uvicorn.access").addFilter(_safe_access_path)
 
 
 class JSONFormatter(logging.Formatter):
@@ -46,9 +62,8 @@ class JSONFormatter(logging.Formatter):
 
         # user info
         user_id = getattr(record, "user_id", None)
-        email = getattr(record, "email", None)
-        if user_id is not None or email is not None:
-            payload["user"] = {"id": user_id, "email": email}
+        if user_id is not None:
+            payload["user"] = {"id": user_id}
 
         # tags
         tags = getattr(record, "tags", None)
@@ -59,7 +74,7 @@ class JSONFormatter(logging.Formatter):
         req = getattr(record, "request", None)
         if req is not None:
             try:
-                path = getattr(getattr(req, "url", None), "path", None)
+                path = getattr(getattr(req, "scope", {}).get("route"), "path", None)
                 method = getattr(req, "method", None)
 
                 # Try headers first (X-Forwarded-For, X-Real-Ip) — useful behind proxies/load-balancers
@@ -182,7 +197,8 @@ def _normalize_level(level: int | str) -> int:
     return _LEVELS_MAP.get(level.upper(), logging.INFO)
 
 
-_DEFAULT_REDACT_KEYS = {"password", "passwd", "token", "authorization", "secret", "api_key", "x-api-key"}
+_DEFAULT_REDACT_KEYS = {"password", "passwd", "token", "authorization", "secret", "api_key", "x-api-key",
+                        "email", "invitation_code", "invitationcode", "housecode", "house_code"}
 
 
 def _redact(obj: Any, redact_keys: Iterable[str]) -> Any:
@@ -211,7 +227,6 @@ def api_log(
     level: int | str = "INFO",
     request: Any | None = None,
     user_id: int | None = None,
-    email: str | None = None,
     data: Dict[str, Any] | None = None,
     err: BaseException | None = None,
     tags: list[str] | None = None,
@@ -223,7 +238,7 @@ def api_log(
     - event: nom/description courte de l'évènement
     - level: niveau ('INFO', 'ERROR', ...) ou int logging
     - request: objet Request (FastAPI) optionnel pour extraire method/path/ip
-    - user_id/email: informations utilisateur optionnelles
+    - user_id: informations utilisateur optionnelles
     - data: dict de données complémentaires (sera redacted sur clés sensibles)
     - err: exception capturée (inclut type/message/stack)
     - tags: liste de tags strings pour filtrage ultérieur
@@ -239,13 +254,12 @@ def api_log(
 
     # sanitize/redact data
     if data is not None:
-        data = _redact(data, redact_keys or _DEFAULT_REDACT_KEYS)  # type: ignore[arg-type]
+        data = _redact(data, _DEFAULT_REDACT_KEYS.union(redact_keys or ()))  # type: ignore[arg-type]
 
     extra = {
         "event": event,
         "request": request,
         "user_id": user_id,
-        "email": email,
         "data": data,
         "tags": tags,
         "correlation_id": correlation_id or get_correlation_id(),
@@ -259,8 +273,8 @@ def api_log(
             console_message += f" | data={json.dumps(data, ensure_ascii=False)}"
         except Exception:
             pass
-    if user_id or email:
-        console_message += f" | user={email or user_id}"
+    if user_id is not None:
+        console_message += f" | user={user_id}"
 
     logger.log(lvl, console_message, extra=extra, exc_info=err is not None)
 

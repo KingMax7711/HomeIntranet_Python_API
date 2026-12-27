@@ -2,7 +2,7 @@
 
 [Installation et tests](../README.md) · [Notifications push](web-push.md) · [Déploiement](../DEPLOYMENT.md)
 
-Cet index recense **128 opérations** déclarées dans [main.py](../main.py) et ses routeurs. Les chemins sont relatifs à la racine de l’API. Pour les schémas de requête et de réponse, les champs obligatoires et les paramètres, consulter `/docs` ou `/openapi.json` sur l’instance de développement correspondante.
+Cet index recense **129 opérations** déclarées dans [main.py](../main.py) et ses routeurs. Les chemins sont relatifs à la racine de l’API. Pour les schémas de requête et de réponse, les champs obligatoires et les paramètres, consulter `/docs` ou `/openapi.json` sur l’instance de développement correspondante.
 
 | Accès | Exemple de contrôle |
 | --- | --- |
@@ -25,8 +25,8 @@ Cet index recense **128 opérations** déclarées dans [main.py](../main.py) et 
 ```json
 {
   "code": "invalid_invitation",
-  "message": "Code d’invitation invalide. Vérifie le code et réessaie.",
-  "detail": "Code d’invitation invalide. Vérifie le code et réessaie."
+  "message": "Ce code est invalide, expiré ou déjà utilisé. Demande une nouvelle invitation.",
+  "detail": "Ce code est invalide, expiré ou déjà utilisé. Demande une nouvelle invitation."
 }
 ```
 
@@ -74,7 +74,11 @@ Inscrire un utilisateur, établir ou renouveler sa session, modifier le profil e
 <a id="foyer"></a>
 ## Maison et invitations
 
-Gérer la maison du compte, les invitations et les changements de foyer.
+`GET /houses/all` renvoie uniquement la maison du compte ou `[]`, y compris pour un propriétaire de l’installation. La liste globale est réservée à `/admin/houses`. Les membres de `/houses/my_house` sont identifiés par leur ID, leur prénom, leur nom et leur rôle.
+
+Un membre peut générer un code de neuf caractères alphanumériques sensible à la casse. La réponse contient `invitation_code` et `expires_at` (UTC). Partager le code en privé. Il expire après 24 h, dès son utilisation, son remplacement, une réinitialisation ou le départ d’un membre. L’API ne restitue jamais le code dans les listes ni dans l’administration.
+
+Un compte sans foyer peut rejoindre la maison avec `POST /houses/join` et un corps JSON contenant la chaîne `invitation_code`. Quitter explicitement la maison précédente avant de changer de foyer. Un code absent de la base, expiré ou consommé donne la même erreur `404 invalid_invitation`. La variante historique avec le code dans le chemin est réservée aux anciens clients. Voir les [précautions de journalisation](../DEPLOYMENT.md#invitations).
 
 ### [shopping/houses.py](../shopping/houses.py)
 
@@ -85,7 +89,8 @@ Gérer la maison du compte, les invitations et les changements de foyer.
 | POST | `/houses/create` | `create_house` |
 | PUT | `/houses/update` | `update_house` |
 | POST | `/houses/generate_invitation_code` | `generate_invitation_code` |
-| POST | `/houses/join/{invitation_code}` | `join_house` |
+| POST | `/houses/join` | `join_house` |
+| POST | `/houses/join/{invitation_code}` | `join_house_legacy` (obsolète) |
 | POST | `/houses/leave` | `leave_house` |
 
 <a id="catalogues"></a>
