@@ -121,9 +121,10 @@ if ($LASTEXITCODE -ne 0) { throw "Cible de test incorrecte" }
 & $py -m unittest discover -s tests
 ```
 
-Pour inclure les tests optionnels du catalogue, des notifications et de la file push, reste dans le même terminal de test.
+Pour inclure les tests optionnels du catalogue, des notifications, de la file push et des sessions, reste dans le même terminal de test. [Les tests de session](tests/test_auth_sessions.py) utilisent les routes FastAPI avec des comptes fictifs, des tables temporaires et une clé de signature éphémère. Pour les exécuter seuls, active `TEST_AUTH_LOCAL` puis lance `& $py -m unittest discover -s tests -p test_auth_sessions.py`.
 
 ```powershell
+$env:TEST_AUTH_LOCAL = "1"
 $env:TEST_NOTIFICATIONS_LOCAL = "1"
 $env:TEST_PUSH_QUEUE_LOCAL = "1"
 & $py -m unittest discover -s tests
