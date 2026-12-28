@@ -134,6 +134,28 @@ Dans `frontend/.env.production`, conserver `VITE_API_URL=/api`. Le nouveau front
 
 `VITE_REACT_APP_VERSION` reste facultative pour une ancienne API qui ne renvoie pas le champ `app_version`. Cette valeur de secours sert uniquement à l’affichage. Les notes sont livrées dans le frontend et doivent correspondre à la version de l’API. Ne placer aucun secret dans le frontend.
 
+<a id="invitations"></a>
+
+**Invitations et confidentialité.** La révision autogénérée `cf093110b96a` suit `22c54a885535` et ajoute uniquement `houses.invitation_expires_at`. Une échéance absente invalide les codes précédents. Après la sauvegarde et la migration, la procédure ci-dessous efface les anciens codes sans échéance avant de redémarrer les services. Le nouveau backend stocke une empreinte liée à `SECRET_KEY`. Les invitations en attente expirent après 24 h et ne survivent pas à un changement de clé. Un downgrade supprime les échéances. En cas de restauration d’une ancienne base, révoquer ses codes avant de rouvrir les accès.
+
+Le client à jour transmet le code dans le corps JSON de `POST /api/houses/join`. Pendant la transition, les anciens clients peuvent encore inclure un code dans le chemin. **Avant de rouvrir l’accès**, sauvegarder `nestboard.conf` hors de `conf.d` et ajouter au niveau `http`, à côté des `limit_req_zone`, ce [masquage Nginx](https://nginx.org/en/docs/http/ngx_http_map_module.html) et son [format de journal](https://nginx.org/en/docs/http/ngx_http_log_module.html).
+
+```nginx
+map $uri $nestboard_path {
+    ~*/houses/join/ /api/houses/join/[masque];
+    default $uri;
+}
+log_format nestboard_safe '$remote_addr [$time_local] "$request_method $nestboard_path $server_protocol" $status $body_bytes_sent';
+```
+
+Dans chacun des deux blocs `server` de NestBoard, utiliser la ligne suivante comme unique journal d’accès et vérifier que les `location` n’en déclarent pas d’autre.
+
+```nginx
+access_log /var/log/nginx/access.log nestboard_safe;
+```
+
+Contrôler `docker exec reverse-proxy nginx -t` puis appliquer le rechargement prévu après reconstruction. Vérifier localement avec un marqueur fictif que les chemins historiques réussis et refusés sont masqués. Vérifier séparément les journaux d’erreur, les éventuels intermédiaires et la rotation des anciennes archives. Le format ci-dessus ne modifie que les **nouveaux journaux d’accès**. Les fichiers JSON de l’API gardent jusqu’à 14 rotations quotidiennes. Ne pas copier de journaux bruts. Retirer la route historique après mise à jour des clients.
+
 La révision autogénérée `22c54a885535` suit `d4e71769fa78`. Elle crée uniquement la table `user_release_discoveries`, vide à l’installation. Son retour arrière supprimerait toutes les progressions. Conserver la sauvegarde PostgreSQL préalable et utiliser la procédure de restauration séparée en cas de problème. Déployer l’API migrée avant le frontend. Aucune nouvelle variable n’est nécessaire.
 
 Pour une version avec visite guidée, vérifier avec deux comptes de test que « Plus tard » retrouve la bonne étape après actualisation et que terminer la visite ne change rien pour l’autre compte. Le brouillon `preview` est réservé au développement et ne doit pas être accepté en production.
@@ -148,7 +170,7 @@ docker compose build frontend
 docker run --rm --network none nestboard-backend:latest alembic heads
 ```
 
-Attendre une seule tête `22c54a885535`. Si la construction échoue, l’ancienne application reste en service. Corriger avant de continuer.
+Attendre une seule tête `cf093110b96a`. Si la construction échoue, l’ancienne application reste en service. Corriger avant de continuer.
 
 ### Clés de production et montage
 
@@ -214,9 +236,9 @@ nb_rehearse() (
 nb_rehearse
 ```
 
-Exiger `22c54a885535`, aucune différence de compteurs et aucune opération Alembic supplémentaire. Si un contrôle échoue, garder les anciens services et examiner l’erreur. Le test utilise un rôle temporaire privilégié. Il ne valide pas les droits du rôle réel sur le VPS.
+Exiger `cf093110b96a`, aucune différence de compteurs et aucune opération Alembic supplémentaire. Si un contrôle échoue, garder les anciens services et examiner l’erreur. Le test utilise un rôle temporaire privilégié. Il ne valide pas les droits du rôle réel sur le VPS.
 
-Les douze révisions attendues sont `fe7bfeb5d119`, `f3616a2a49d8`, `559f0330640a`, `5064c33ee504`, `3c6568690919`, `7dbd60af3a3f`, `2e1729ea4bcf`, `f1d94245db26`, `ebdac8dc2a2b`, `4396a5b6c650`, `d4e71769fa78` et `22c54a885535`. La répétition ne doit jamais exécuter `alembic revision`.
+Les treize révisions attendues sont `fe7bfeb5d119`, `f3616a2a49d8`, `559f0330640a`, `5064c33ee504`, `3c6568690919`, `7dbd60af3a3f`, `2e1729ea4bcf`, `f1d94245db26`, `ebdac8dc2a2b`, `4396a5b6c650`, `d4e71769fa78`, `22c54a885535` et `cf093110b96a`. La répétition ne doit jamais exécuter `alembic revision`.
 
 ### Catalogue par maison
 
@@ -269,7 +291,8 @@ Sauvegarder cette archive chiffrée hors VPS avant la migration. Ne pas partager
 ```bash
 test "$(nb_sql 'SELECT version_num FROM alembic_version')" = "$(cat "$B/before.rev")"
 docker compose run --rm --no-deps -T backend alembic upgrade head
-test "$(nb_sql 'SELECT version_num FROM alembic_version')" = 22c54a885535
+test "$(nb_sql 'SELECT version_num FROM alembic_version')" = cf093110b96a
+nb_sql 'UPDATE houses SET invitation_code = NULL WHERE invitation_expires_at IS NULL AND invitation_code IS NOT NULL'
 docker compose run --rm --no-deps -T backend alembic check
 test "$(nb_sql 'SELECT count(*) FROM (SELECT house_id FROM products UNION ALL SELECT house_id FROM categories UNION ALL SELECT house_id FROM malls) c WHERE house_id IS DISTINCT FROM 1')" = 0
 nb_sql "$counts" > "$B/final.after"

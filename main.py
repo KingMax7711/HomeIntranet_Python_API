@@ -40,7 +40,7 @@ from users import router as users_router
 from release_discovery import router as discovery_router
 from admin import router as admin_router
 
-from log import api_log
+from log import api_log, protect_access_logs
 from api_errors import install_error_handlers
 from startup_config import StartupConfigurationError, require_setting
 
@@ -48,6 +48,7 @@ load_dotenv()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    protect_access_logs()
     # Force l'initialisation du logger et la création du répertoire logs
     api_log("app.startup", level="INFO", data={"version": app.version})
     # Créer un admin par défaut si la base est vide

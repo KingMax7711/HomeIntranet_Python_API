@@ -139,7 +139,7 @@ def authenticate_user(email: str, password: str, db: Session):
 async def login_for_acces_token(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: db_dependency, request: Request):
     user = authenticate_user(form_data.username, form_data.password, db)
     if not user:
-        api_log("login.failed", level="INFO", request=request, tags=["auth", "login"], email=form_data.username, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
+        api_log("login.failed", level="INFO", request=request, tags=["auth", "login"], correlation_id=request.headers.get("x-correlation-id")) # type: ignore
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Identifiants invalides",
@@ -163,7 +163,7 @@ async def login_for_acces_token(form_data: Annotated[OAuth2PasswordRequestForm, 
         max_age=REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
         path="/",
     )
-    api_log("login.success", level="INFO", request=request, tags=["auth", "login"], user_id=user.id,email=user.email, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
+    api_log("login.success", level="INFO", request=request, tags=["auth", "login"], user_id=user.id, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
     return resp
 
 # ---------- refresh: lit le cookie, renvoie un NOUVEL access ----------
@@ -175,7 +175,7 @@ async def refresh_access_token(request: Request, db: db_dependency):
 
     user = _session_user(db, rt, "refresh")
     new_access = create_access_token(user.email, user.id, user.token_version) # type: ignore
-    api_log("token.refresh", level="INFO", request=request, tags=["auth", "refresh"], user_id=user.id,email=user.email, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
+    api_log("token.refresh", level="INFO", request=request, tags=["auth", "refresh"], user_id=user.id, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
     return {"access_token": new_access, "token_type": "bearer"}
 
 # ---------- Register: Création d'un compte ----------
@@ -228,7 +228,7 @@ async def register(user_data: CreateUser, db: db_dependency, request: Request):
         max_age=REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
         path="/",
     )
-    api_log("register.success", level="INFO", request=request, tags=["auth", "register"], user_id=new_user.id,email=new_user.email, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
+    api_log("register.success", level="INFO", request=request, tags=["auth", "register"], user_id=new_user.id, correlation_id=request.headers.get("x-correlation-id")) # type: ignore
     return resp
 
 

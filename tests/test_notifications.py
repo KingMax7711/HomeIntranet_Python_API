@@ -411,13 +411,89 @@ class NotificationTests(unittest.TestCase):
                            JOIN notifications n ON n.id=p.notification_id
                            WHERE p.user_id=%s ORDER BY p.id""", (uid,)).all()
 
+    def invite(self):
+        response = self.event_client(1).post("/houses/generate_invitation_code")
+        self.assertEqual(response.status_code, 200)
+        return response.json()["invitation_code"]
+
+    def test_house_visibility_and_admin(self):
+        self.sql("UPDATE users SET first_name='A', last_name='B', email=id || '@example.invalid'")
+        a, b = self.event_client(1), self.event_client(4)
+        self.assertEqual(a.get("/houses/all").json(), [{"id": 1, "name": "A"}])
+        self.assertEqual(b.get("/houses/all").json(), [{"id": 2, "name": "B"}])
+        self.assertEqual(b.get("/admin/houses").status_code, 403)
+        self.assertEqual(b.post("/houses/leave").status_code, 200)
+        self.assertEqual(b.get("/houses/all").json(), [])
+        self.assertEqual(b.get("/houses/my_house").status_code, 404)
+        self.assertEqual(b.post("/houses/generate_invitation_code").status_code, 404)
+        self.sql("UPDATE users SET privileges='owner' WHERE id=1")
+        self.db.expire_all()
+        self.invite()
+        self.assertEqual(len(a.get("/houses/all").json()), 1)
+        self.assertEqual(len(a.get("/admin/houses").json()), 2)
+        for url in ("/admin/houses", "/admin/houses/1", "/houses/my_house"):
+            self.assertNotIn("invitation", a.get(url).text)
+        members = a.get("/houses/my_house").json()["members"]
+        self.assertEqual({m["id"] for m in members}, {1, 2, 3})
+        self.assertTrue(all("email" not in m for m in members))
+
+    def test_private_invitations(self):
+        from datetime import datetime, timezone
+        from shopping.houses import _digest
+        a, b = self.event_client(1), self.event_client(4)
+        code = self.invite()
+        self.assertEqual(b.post("/houses/join", json={"invitation_code": code}).status_code, 400)
+        self.assertEqual(b.get("/houses/all").json()[0]["id"], 2)
+        b.post("/houses/leave")
+        for legacy in (False, True):
+            def join(value):
+                if legacy:
+                    return b.post("/houses/join/" + value)
+                return b.post("/houses/join", json={"invitation_code": value})
+            self.sql("UPDATE houses SET invitation_code='oldvalue1', invitation_expires_at=NULL WHERE id=1")
+            self.assertEqual(join("oldvalue1").status_code, 404)
+            old = self.invite()
+            response = a.post("/houses/generate_invitation_code")
+            self.assertIn("no-store", response.headers["cache-control"])
+            code = response.json()["invitation_code"]
+            self.assertRegex(code, r"^[A-Za-z0-9]{9}$")
+            digest, expiry = self.sql("SELECT invitation_code,invitation_expires_at FROM houses WHERE id=1").one()
+            self.assertEqual(digest, _digest(code))
+            self.assertNotEqual(digest, code)
+            self.assertEqual(expiry, datetime.fromisoformat(response.json()["expires_at"]))
+            self.assertAlmostEqual((expiry-datetime.now(timezone.utc)).total_seconds(), 86400, delta=10)
+            self.assertEqual(join(old).status_code, 404)
+            self.assertEqual(join("invalid").status_code, 404)
+            self.sql("UPDATE houses SET invitation_expires_at=now() - interval '1 minute' WHERE id=1")
+            self.db.expire_all()
+            self.assertEqual(join(code).status_code, 404)
+            valid = self.invite()
+            self.assertEqual(join(valid).status_code, 200)
+            self.assertEqual(b.get("/houses/all").json(), [{"id": 1, "name": "A"}])
+            self.assertEqual(self.sql("SELECT invitation_code,invitation_expires_at FROM houses WHERE id=1").one(), (None, None))
+            b.post("/houses/leave")
+            self.assertEqual(join(valid).status_code, 404)
+
+    def test_house_revocation(self):
+        self.sql("UPDATE users SET privileges='owner' WHERE id=1")
+        admin, b = self.event_client(1), self.event_client(4)
+        b.post("/houses/leave")
+        for client, action in ((admin, "/admin/reset_invitations/1"),
+                               (admin, "/admin/kick_user_from_house/2"),
+                               (self.event_client(3), "/houses/leave")):
+            code = self.invite()
+            self.assertEqual(client.post(action).status_code, 200)
+            self.assertEqual(b.post("/houses/join", json={"invitation_code": code}).status_code, 404)
+
     def test_house_push_scope(self):
         for uid in (1, 2, 3, 4):
             self.enable_push(uid, "house.joined", "house.left")
-        self.sql("UPDATE houses SET invitation_code='test' WHERE id=1")
         client = self.event_client(4)
-        for action in ("join/test", "join/test", "leave"):
-            self.assertEqual(client.post("/houses/" + action).status_code, 200)
+        client.post("/houses/leave")
+        body = {"invitation_code": self.invite()}
+        self.assertEqual(client.post("/houses/join", json=body).status_code, 200)
+        self.assertEqual(client.post("/houses/join", json=body).status_code, 400)
+        self.assertEqual(client.post("/houses/leave").status_code, 200)
         self.assertEqual([kind for kind, _, _ in self.queued()], ["house.joined", "house.left"])
         self.assertEqual(self.queued(4), [])
         from notification_events import membership
@@ -520,10 +596,14 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(client.post("/shopping_lists/update/1", json={}).status_code, 200)
 
     def test_house_changes_and_retries(self):
-        self.sql("UPDATE houses SET invitation_code='test' WHERE id=1")
         client = self.event_client(4)
-        for action in ("join/test", "join/test", "leave", "leave", "join/test"):
-            self.assertEqual(client.post("/houses/" + action).status_code, 200)
+        client.post("/houses/leave")
+        code = self.invite()
+        self.assertEqual(client.post("/houses/join/" + code).status_code, 200)
+        self.assertEqual(client.post("/houses/join/" + code).status_code, 400)
+        for _ in range(2):
+            self.assertEqual(client.post("/houses/leave").status_code, 200)
+        self.assertEqual(client.post("/houses/join/" + self.invite()).status_code, 200)
         self.assertEqual([kind for kind, _ in self.events()], ["house.joined", "house.left", "house.joined"])
         self.assertEqual(self.events(4), [])
         self.assertEqual(self.sql("SELECT count(*) FROM houses").scalar(), 2)
