@@ -14,7 +14,10 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY *.py alembic.ini entrypoint.sh ./
+COPY alembic/ ./alembic/
+COPY fridge/ ./fridge/
+COPY shopping/ ./shopping/
 
 RUN chmod +x /app/entrypoint.sh
 

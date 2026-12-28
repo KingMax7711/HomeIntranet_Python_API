@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends, status, Request, Response
 from sqlalchemy import Date
 from database import SessionLocal
 from sqlalchemy.orm import Session
+from shopping.catalogue import catalogue
 from models import Product, Mall, Category, ShoppingList, ShoppingListItem, Users, House
 from typing import List, Annotated
 from pydantic import BaseModel, ConfigDict
@@ -61,6 +62,7 @@ class ProductBase(BaseModel):
     name: str
     comment: str | None = None
     category: str | None = None
+    fridge_product: bool
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -126,7 +128,7 @@ async def get_current_shopping_list_view(db: db_dependency, current_user: Users 
     
     mall = None
     if shopping_list.mall_id is not None:
-        mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first()
+        mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first()
 
     house = None
     if shopping_list.house_id is not None:
@@ -139,7 +141,7 @@ async def get_current_shopping_list_view(db: db_dependency, current_user: Users 
         product = None
         catalog_price = None
         if item.product_id is not None:
-            product = db.query(Product).filter(Product.id == item.product_id).first()
+            product = catalogue(db, Product, current_user.house_id).filter(Product.id == item.product_id).first()
             catalog_price = product.default_price if product else None
 
         if item.comment is not None and product is not None:
@@ -155,7 +157,7 @@ async def get_current_shopping_list_view(db: db_dependency, current_user: Users 
 
         category = None
         if product and product.category_id is not None:
-            category = db.query(Category).filter(Category.id == product.category_id).first()
+            category = catalogue(db, Category, current_user.house_id).filter(Category.id == product.category_id).first()
             if category:
                 product.category = category.name # type: ignore
         
@@ -199,7 +201,7 @@ async def get_last_shopping_list_view(db: db_dependency, current_user: Users = D
     # On réutilise la même logique que pour la liste courante
     mall = None
     if shopping_list.mall_id is not None:
-        mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first()
+        mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first()
 
     house = None
     if shopping_list.house_id is not None:
@@ -211,7 +213,7 @@ async def get_last_shopping_list_view(db: db_dependency, current_user: Users = D
         product = None
         catalog_price = None
         if item.product_id is not None:
-            product = db.query(Product).filter(Product.id == item.product_id).first()
+            product = catalogue(db, Product, current_user.house_id).filter(Product.id == item.product_id).first()
             catalog_price = product.default_price if product else None
         
         user = None
@@ -224,7 +226,7 @@ async def get_last_shopping_list_view(db: db_dependency, current_user: Users = D
 
         category = None
         if product and product.category_id is not None:
-            category = db.query(Category).filter(Category.id == product.category_id).first()
+            category = catalogue(db, Category, current_user.house_id).filter(Category.id == product.category_id).first()
             if category:
                 product.category = category.name # type: ignore
         
@@ -263,11 +265,13 @@ async def synchronize_current_shopping_list_view(db: db_dependency, response: Re
     if shopping_list is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No current shopping list found for this house")
     
-    current_etag = f'"{shopping_list.version}"'  # type: ignore
+    # Deux listes successives peuvent avoir le même numéro de version.
+    current_etag = f'"shopping-{shopping_list.id}-{shopping_list.version}-{shopping_list.status}"'
+    response.headers["Cache-Control"] = "private, no-cache"
 
     # Standard HTTP: If-None-Match
     if if_none_match is not None and _if_none_match_matches(if_none_match, current_etag):
-        raise HTTPException(status_code=status.HTTP_304_NOT_MODIFIED, detail="Shopping list has not been modified since the provided ETag", headers={"ETag": current_etag})
+        raise HTTPException(status_code=status.HTTP_304_NOT_MODIFIED, detail="Shopping list has not been modified since the provided ETag", headers={"ETag": current_etag, "Cache-Control": "private, no-cache"})
 
     response.headers["ETag"] = current_etag
     return await get_current_shopping_list_view(db, current_user)
@@ -283,7 +287,7 @@ async def get_last_shopping_list_recap(db: db_dependency, current_user: Users = 
 
     mall = None
     if shopping_list.mall_id is not None:
-        mall = db.query(Mall).filter(Mall.id == shopping_list.mall_id).first()
+        mall = catalogue(db, Mall, current_user.house_id).filter(Mall.id == shopping_list.mall_id).first()
 
     house = None
     if shopping_list.house_id is not None:
@@ -309,4 +313,47 @@ async def get_last_shopping_list_recap(db: db_dependency, current_user: Users = 
         total=current_total,
         created_at=shopping_list.created_at,
         status=shopping_list.status
+    )
+
+class ShoppingListItemForFridge(BaseModel):
+    id: int
+    product_id: int
+    product_name: str
+    quantity: int
+class ShoppingListViewForFridge(BaseModel):
+    id: int
+    closed_at: datetime | None = None
+    items: List[ShoppingListItemForFridge]
+
+@router.get("/last_shopping_list/recap_for_fridge", response_model=ShoppingListViewForFridge)
+async def get_last_shopping_list_recap_for_fridge(db: db_dependency, current_user: Users = Depends(get_current_user)):
+    shopping_list = db.query(ShoppingList).filter(
+        ShoppingList.house_id == current_user.house_id,
+        ShoppingList.status == "completed"
+    ).order_by(ShoppingList.closed_at.desc().nullslast(), ShoppingList.id.desc()).first()
+    if shopping_list is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No completed shopping list found for this house")
+
+    rows = (
+        db.query(ShoppingListItem, Product)
+        .join(Product, Product.id == ShoppingListItem.product_id)
+        .filter(
+            ShoppingListItem.shopping_list_id == shopping_list.id,
+            ShoppingListItem.status == "found",
+            Product.fridge_product.is_(True),
+        )
+        .order_by(ShoppingListItem.id)
+        .all()
+    )
+    items_for_fridge = [
+        ShoppingListItemForFridge(
+            id=item.id, product_id=product.id, product_name=product.name, quantity=item.quantity
+        )
+        for item, product in rows
+    ]
+
+    return ShoppingListViewForFridge(
+        id=shopping_list.id,
+        closed_at=shopping_list.closed_at,
+        items=items_for_fridge
     )

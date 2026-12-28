@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+from notification_scheduler import scheduler
 from datetime import date
 from fastapi import FastAPI, Depends, Request
 from pydantic import BaseModel, ConfigDict
@@ -24,17 +26,49 @@ from shopping.shopping_list_view import router as shopping_list_view_router
 from shopping.shopping_list_globals import router as shopping_list_globals_router
 from shopping.product_recurrences import router as product_recurrences_router
 from shopping.shopping_list_history import router as shopping_list_history_router
+from fridge.fridges import router as fridges_router
+from fridge.fridge_items import router as fridge_items_router
+from notifications import router as notifications_router
+from push_routes import router as push_router
+from shopping.starter_catalogue import router as starter_router
+from push_queue import push_worker
+from fridge.fridge_movements import router as fridge_movements_router
+from fridge.fridge_imports import router as fridge_imports_router
+from fridge.fridge_preferences import router as fridge_preferences_router
+from fridge.fridge_items_view import router as fridge_items_view_router
 from users import router as users_router
+from release_discovery import router as discovery_router
 from admin import router as admin_router
 
-from log import api_log
+from log import api_log, protect_access_logs
+from api_errors import install_error_handlers
+from startup_config import StartupConfigurationError, require_setting
 
 load_dotenv()
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    protect_access_logs()
+    # Force l'initialisation du logger et la création du répertoire logs
+    api_log("app.startup", level="INFO", data={"version": app.version})
+    # Créer un admin par défaut si la base est vide
+    try:
+        create_default_admin_user()
+    except StartupConfigurationError:
+        # La configuration initiale doit être corrigée avant de servir des requêtes.
+        raise
+    except Exception as e:
+        api_log("app.startup.default_admin.failed", level="ERROR", data={"error": type(e).__name__})
+    async with scheduler(), push_worker():
+        yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     # Permet d’être servi derrière un préfixe (ex: /api) via le reverse proxy
     root_path=os.getenv("API_ROOT_PATH", "/api"),
 )
+install_error_handlers(app)
 app.title = "NestBoard API"
 app.version = str(os.getenv("APP_VERSION", "Unknown"))
 START_TIME = time.time()
@@ -43,8 +77,11 @@ START_TIME = time.time()
 
 # Routes publiques
 app.include_router(auth.router)
+app.include_router(notifications_router)
+app.include_router(push_router)
 app.include_router(category_router)
 app.include_router(product_router)
+app.include_router(starter_router)
 app.include_router(shopping_list_router)
 app.include_router(shopping_list_items_router)
 app.include_router(malls_router)
@@ -54,6 +91,14 @@ app.include_router(shopping_list_globals_router)
 app.include_router(product_recurrences_router)
 app.include_router(shopping_list_history_router)
 app.include_router(users_router)
+app.include_router(discovery_router)
+app.include_router(fridges_router)
+app.include_router(fridge_items_router)
+app.include_router(fridge_preferences_router)
+app.include_router(fridge_imports_router)
+app.include_router(fridge_movements_router)
+app.include_router(fridge_items_view_router)
+
 # Routes admin
 app.include_router(admin_router)
 
@@ -76,17 +121,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["ETag"],
 )
-
-@app.on_event("startup")
-async def _on_startup() -> None:
-    # Force l'initialisation du logger et la création du répertoire logs
-    api_log("app.startup", level="INFO", data={"version": app.version})
-    # Créer un admin par défaut si la base est vide
-    try:
-        create_default_admin_user()
-    except Exception as e:
-        api_log("app.startup.default_admin.failed", level="ERROR", data={"error": str(e)})
 
 # Exécuter create_all uniquement hors production, sauf si DB_BOOTSTRAP=true
 IS_PROD = os.getenv("APP_RELEASE_STATUS", "").lower() == "prod"
@@ -136,7 +172,7 @@ def create_default_admin_user():
     try:
         user_count = db.query(Users).count()
         if user_count == 0:
-            default_admin_password = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin")
+            default_admin_password = require_setting("DEFAULT_ADMIN_PASSWORD")
             default_admin = Users(
                 first_name="admin",
                 last_name="default",
@@ -144,7 +180,7 @@ def create_default_admin_user():
                 password=bcrypt_context.hash(default_admin_password),
                 privileges="owner",
             )
-            db.add(default_admin)
+            auth.add_new_user(db, default_admin)
             db.commit()
             db.refresh(default_admin)
             api_log("users.create.default_admin", level="CRITICAL", user_id=default_admin.id) # type: ignore
