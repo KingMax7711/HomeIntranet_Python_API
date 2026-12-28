@@ -125,6 +125,20 @@ class SessionTests(unittest.TestCase):
         self.error(self.register(other), 400, "email_taken")
         self.error(other.post("/auth/refresh"), 401, "session_expired")
 
+    def test_login_preserves_special_characters_in_both_form_encodings(self):
+        self.password += " été ;%+"
+        self.accept(self.pc, self.register())
+        fields = {"username": self.email, "password": self.password}
+        for encoding, body in (
+            ("urlencoded", {"data": fields}),
+            ("multipart", {"files": {name: (None, value) for name, value in fields.items()}}),
+        ):
+            with self.subTest(encoding=encoding):
+                client = self.device()
+                self.accept(client, client.post("/auth/token", **body))
+                self.accept(client, client.post("/auth/refresh"))
+                self.assertEqual(client.get("/users/me").status_code, 200)
+
     def test_bad_credentials_and_missing_fields(self):
         self.accept(self.pc, self.register())
         other = self.device()
