@@ -248,6 +248,8 @@ PY
 
 ## 6. Bascule en maintenance
 
+**Première livraison des JWT typés.** Prévenir chaque membre qu’il devra se reconnecter sur chaque appareil. Conserver la clé existante. Dès la bascule, les anciens jetons et cookies sans type sont refusés, sans délai de transition. Arrêter toutes les anciennes instances de l’API avant de servir la nouvelle version. Un retour à l’ancienne image rétablirait aussi les anciennes règles de validation des jetons.
+
 Prévenir le foyer, fermer les sessions actives et suspendre toute autre écriture. Ne pas arrêter PostgreSQL. Les erreurs 502 sont possibles pendant la coupure. Garder la session ouverte. En cas d’échec, aller au retour arrière.
 
 ```bash
@@ -303,6 +305,8 @@ curl -fsSI https://nestboard.fr/sw.js
 Contrôler la version affichée et les deux statuts `ok`, même si HTTP renvoie 200. Attendre du JavaScript pour le worker, sans cache prolongé, et un manifeste JSON. Le 401 sans connexion est voulu. Vérifier également l’accès à NeoGend. Si `nginx -t` échoue, ne pas redémarrer le proxy partagé.
 
 ## 7. Recette et activation progressive
+
+Sur un appareil encore connecté avant la mise à jour, ouvrir une page protégée et vérifier le retour à l’écran de connexion sans boucle. Se reconnecter, actualiser la page et vérifier l’accès au bon foyer. Répéter sur un second appareil. Ne jamais copier les cookies ou les jetons dans un rapport de test.
 
 Avant d’ouvrir aux autres utilisateurs, vérifier le compte pilote, la maison, les listes et l’historique existants. Vérifier le pied de page, la recherche, le frigo, l’export PDF et la cloche. Les produits historiques ont `fridge_product=false` par défaut. Identifier les produits à ranger. Le suivi du foyer commence à la migration, les anciennes courses ne doivent pas envahir les suggestions.
 
