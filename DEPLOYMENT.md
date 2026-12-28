@@ -1,8 +1,16 @@
 # NestBoard — Déploiement sur nestboard.fr
 
-Ce guide concerne le VPS Hostinger Ubuntu 24.04, en session Bash root. Il couvre la première livraison du frigo, des notifications et du Web Push depuis la version API 1.1.3. Pour les livraisons suivantes, voir [Mises à jour courantes](#mises-à-jour-courantes).
+Ce guide concerne le VPS Hostinger Ubuntu 24.04, en session Bash root. Il décrit le passage de la 1.1.3 à la 1.2.0, avec le frigo, les notifications, le catalogue par maison et les nouvelles sessions. Pour les livraisons suivantes, voir [Mises à jour courantes](#mises-à-jour-courantes).
 
 **Fenêtre de maintenance** — Construire et répéter la migration pendant que le site reste disponible. Annoncer la coupure avant l’étape 6. Garder les utilisateurs hors de l’application jusqu’à validation. En cas d’erreur, arrêter la procédure au premier contrôle en échec. [Retour arrière](#retour-arrière).
+
+## Avant de fusionner la 1.2.0
+
+Sur les deux branches de préparation, comparer le contenu avec la dernière référence distante de `main`. Les deux candidats doivent être validés ensemble. Dans le dépôt frontend, suivre la procédure de `app/releases/README.md` et lancer le contrôle `NESTBOARD_RELEASE=1.2.0` sur la fiche « Des courses au frigo » du 28 décembre 2026. Si la date change, corriger la fiche avant la fusion. Le build de production exclut le brouillon `next.ts`.
+
+Dans chaque dépôt, ouvrir d’abord une PR de `release/1.2.0` vers `dev`. Choisir **Create a merge commit** pour garder l’historique, notamment la résolution du conflit de README du frontend. Vérifier que les fichiers de `dev` correspondent au candidat testé, puis préparer une PR de `dev` vers `main`. Si une branche a avancé, revoir les différences et rejouer les contrôles concernés avant de valider.
+
+Relever les deux commits approuvés sur `main` après validation par le responsable. Les commandes VPS commencent à l’étape 2. La reconstruction Docker installe PyJWT et les versions Python testées. Aucune installation manuelle de paquet sur le VPS n’est nécessaire.
 
 ## 1. Repères et conditions de départ
 
@@ -93,7 +101,7 @@ nb_dump() {
   mv "$archive.partial" "$archive"
   sha256sum "$archive" > "$archive.sha256"
 }
-counts='SELECT (SELECT count(*) FROM products), (SELECT count(*) FROM categories), (SELECT count(*) FROM malls), (SELECT count(*) FROM users), (SELECT count(*) FROM houses), (SELECT count(*) FROM shopping_lists), (SELECT count(*) FROM shopping_list_items)'
+counts='SELECT (SELECT count(*) FROM products), (SELECT count(*) FROM categories), (SELECT count(*) FROM malls), (SELECT count(*) FROM users), (SELECT count(*) FROM houses), (SELECT count(*) FROM shopping_lists), (SELECT count(*) FROM shopping_list_items), (SELECT count(*) FROM product_recurrences)'
 nb_sql 'SELECT version_num FROM alembic_version' | tee "$B/before.rev"
 test "$(cat "$B/before.rev")" = ecad5a5a6357
 test "$(nb_sql 'SELECT id FROM houses')" = 1
@@ -111,15 +119,18 @@ for repo in backend frontend; do
 done
 test -f backend/generate_push_keys.py
 test -f frontend/public/sw.js
+test -s frontend/app/releases/1.2.0.ts
+grep -Fq 'release1_2_0' frontend/app/releases/index.ts
 nano backend/.env.production
 nano frontend/.env.production
 ```
 
-Conserver la configuration PostgreSQL et la valeur exacte de `SECRET_KEY` pour préserver les sessions. La vérification ci-dessous refuse une clé absente, vide ou composée uniquement d’espaces. Elle ne détecte pas un remplacement de clé. `DEFAULT_ADMIN_PASSWORD` est obligatoire uniquement si la table `users` est vide. Son absence dans ce cas interrompt le démarrage de FastAPI avant les tâches planifiées. Les comptes existants conservent leur mot de passe. Le backend reçoit son environnement via `env_file: ./backend/.env.production`. Le fichier `.env` racine reste dédié à PostgreSQL. Ne pas modifier le nom du projet Compose.
+Conserver la configuration PostgreSQL et la valeur exacte de `SECRET_KEY`. Même avec la même clé, les membres devront se reconnecter une fois par appareil au passage de la 1.1.3 à la 1.2.0. La vérification ci-dessous refuse une clé absente, vide ou composée uniquement d’espaces. Elle ne détecte pas un remplacement de clé. `DEFAULT_ADMIN_PASSWORD` est obligatoire uniquement si la table `users` est vide. Son absence dans ce cas interrompt le démarrage de FastAPI avant les tâches planifiées. Les comptes existants conservent leur mot de passe. Le backend reçoit son environnement via `env_file: ./backend/.env.production`. Le fichier `.env` racine reste dédié à PostgreSQL. Ne pas modifier le nom du projet Compose.
 
-Dans `backend/.env.production`, mettre `APP_VERSION` à la version publiée décidée pour cette livraison. Ajouter ou remplacer les lignes suivantes, une seule occurrence par clé.
+Dans `backend/.env.production`, ajouter ou remplacer les lignes suivantes, une seule occurrence par clé.
 
 ```dotenv
+APP_VERSION=1.2.0
 APP_RELEASE_STATUS=prod
 FRONTEND_ORIGINS=https://nestboard.fr
 DB_BOOTSTRAP=false
@@ -130,7 +141,7 @@ VAPID_SUBJECT=https://nestboard.fr
 
 Dans `frontend/.env.production`, conserver `VITE_API_URL=/api`. Le nouveau frontend lit la version publique du backend dans `GET /api/users/me` après connexion. `APP_VERSION` règle le numéro affiché. Vérifier après déploiement que le pied de page correspond à la version choisie.
 
-**Avant la livraison de la 1.2.0**, dater la fiche « Des courses au frigo » et l’enregistrer dans `frontend/app/releases/index.ts` depuis les sources de développement. Suivre `frontend/app/releases/README.md` et exécuter son contrôle `NESTBOARD_RELEASE=1.2.0` avant la fusion vers `main`. Le build de production exclut le brouillon `next.ts`. Si la fiche manque, le numéro apparaît mais le tour ne se déclenche pas. Après déploiement, vérifier les notes sur `/whats_new` avec un compte de test et confirmer que la clé `preview` est refusée par l’API.
+Après déploiement, ouvrir `/whats_new` avec un compte pilote. Vérifier la fiche 1.2.0, les cinq versions précédentes et les trois étapes de découverte. Une visite de `preview` en développement ne remplace pas celle de la version publiée. La clé `preview` doit être refusée en production.
 
 `VITE_REACT_APP_VERSION` reste facultative pour une ancienne API qui ne renvoie pas le champ `app_version`. Cette valeur de secours sert uniquement à l’affichage. Les notes sont livrées dans le frontend et doivent correspondre à la version de l’API. Ne placer aucun secret dans le frontend.
 
@@ -163,9 +174,19 @@ Pour une version avec visite guidée, vérifier avec deux comptes de test que «
 ```bash
 grep -qx 'VITE_API_URL=/api' frontend/.env.production
 grep -qx 'WEB_PUSH_ENABLED=false' backend/.env.production
-grep -E '^APP_VERSION=' backend/.env.production
+grep -Fxq 'APP_VERSION=1.2.0' backend/.env.production
+grep -Fxq 'APP_RELEASE_STATUS=prod' backend/.env.production
 docker compose build backend
 docker compose run --rm --no-deps -T backend python -m startup_config
+docker compose run --rm --no-deps -T backend python - <<'PY'
+import os
+expected = {"APP_VERSION": "1.2.0", "APP_RELEASE_STATUS": "prod",
+            "DB_BOOTSTRAP": "false", "WEB_PUSH_ENABLED": "false"}
+for name, value in expected.items():
+    if os.getenv(name) != value:
+        raise SystemExit(f"Configuration effective inattendue pour {name}")
+print("Configuration 1.2.0 vérifiée avant migration")
+PY
 docker compose build frontend
 docker run --rm --network none nestboard-backend:latest alembic heads
 ```
@@ -231,7 +252,8 @@ nb_rehearse() (
   docker run --rm --network "$net" -e POSTGRES_HOST="$pg" -e POSTGRES_PORT=5432 -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD="$key" -e POSTGRES_DB=postgres -e WEB_PUSH_ENABLED=false -e DB_BOOTSTRAP=false -e APP_RELEASE_STATUS=prod nestboard-backend:latest sh -ec 'alembic upgrade head && alembic check'
   docker exec "$pg" psql -XAt -U postgres -c "$counts" > "$B/sample.after"
   diff -u "$B/sample.before" "$B/sample.after"
-  docker exec "$pg" psql -XAt -U postgres -c 'SELECT version_num FROM alembic_version'
+  test "$(docker exec "$pg" psql -XAt -U postgres -c 'SELECT version_num FROM alembic_version')" = cf093110b96a
+  echo "Répétition validée sur cf093110b96a"
 )
 nb_rehearse
 ```
@@ -316,7 +338,7 @@ nb_check() {
   docker exec reverse-proxy nginx -t
   docker exec reverse-proxy nginx -s reload
   sleep 2
-  curl -fsS --max-time 10 https://nestboard.fr/api/health | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d); assert d["status"]==d["db_health"]=="ok"'
+  curl -fsS --max-time 10 https://nestboard.fr/api/health | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d); assert d["status"]==d["db_health"]=="ok" and d["api_version"]=="1.2.0 (prod)"'
   curl -fsS --max-time 10 https://nestboard.fr/ -o /dev/null
   curl -fsS --max-time 10 https://nestboard.fr/sw.js | grep 'notificationclick' >/dev/null
   curl -fsS --max-time 10 https://nestboard.fr/manifest.webmanifest | python3 -m json.tool >/dev/null
@@ -334,6 +356,8 @@ Contrôler la version affichée et les deux statuts `ok`, même si HTTP renvoie 
 ## 7. Recette et activation progressive
 
 Sur un appareil encore connecté avant la mise à jour, ouvrir une page protégée et vérifier le retour à l’écran de connexion sans boucle. Se reconnecter, actualiser la page et vérifier l’accès au bon foyer. Répéter sur un second appareil. Ne jamais copier les cookies ou les jetons dans un rapport de test.
+
+Un ancien onglet peut demander un fichier JavaScript de la 1.1.3 qui n’existe plus et recevoir une erreur 404, notamment en ouvrant la liste de courses. Avant la coupure, terminer les saisies en cours. Après la bascule, recharger la page ou fermer puis rouvrir l’application installée avant de se reconnecter. Si l’erreur persiste après rechargement, contrôler les fichiers servis par le frontend et le routage Nginx avant de rouvrir.
 
 Avant d’ouvrir aux autres utilisateurs, vérifier le compte pilote, la maison, les listes et l’historique existants. Vérifier le pied de page, la recherche, le frigo, l’export PDF et la cloche. Les produits historiques ont `fridge_product=false` par défaut. Identifier les produits à ranger. Le suivi du foyer commence à la migration, les anciennes courses ne doivent pas envahir les suggestions.
 
@@ -379,6 +403,9 @@ nb_restored_sql() {
 test "$(nb_restored_sql 'SELECT version_num FROM alembic_version')" = "$(cat "$B/before.rev")"
 nb_restored_sql "$counts" > "$B/restored.counts"
 diff -u "$B/final.before" "$B/restored.counts"
+# Révoquer les anciens codes sur la copie 1.1.3 avant de relancer l’ancienne API.
+nb_restored_sql 'UPDATE houses SET invitation_code = NULL WHERE invitation_code IS NOT NULL'
+test "$(nb_restored_sql 'SELECT count(*) FROM houses WHERE invitation_code IS NOT NULL')" = 0
 ```
 
 Après validation explicite de la copie et de la perte éventuelle des écritures postérieures, rétablir la configuration sauvegardée et pointer uniquement l’ancien backend vers la copie. Ne pas relancer l’image récente sur cette copie.
