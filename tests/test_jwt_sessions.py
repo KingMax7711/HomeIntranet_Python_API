@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from jose import jwt
+import jwt
 
 import auth
 import users
@@ -92,6 +92,20 @@ class TokenUseTests(unittest.TestCase):
                     claims = jwt.decode(sample, self.key, algorithms=[auth.ALGORITHM])
                     claims[field] = value
                     self.assert_rejected(use, jwt.encode(claims, self.key, algorithm=auth.ALGORITHM))
+        self.db.query.assert_not_called()
+
+    def test_session_tokens_only_accept_the_configured_hs256_algorithm(self):
+        for use, sample in (("access", self.access), ("refresh", self.refresh)):
+            with self.subTest(use=use):
+                claims = jwt.decode(sample, self.key, algorithms=["HS256"])
+                other = jwt.encode(claims, self.key, algorithm="HS384")
+                self.assert_rejected(use, other)
+        self.db.query.assert_not_called()
+
+    def test_unreadable_tokens_are_unauthorized(self):
+        for use in ("access", "refresh"):
+            with self.subTest(use=use):
+                self.assert_rejected(use, "invalid-session")
         self.db.query.assert_not_called()
 
     def test_different_signing_key_is_rejected(self):

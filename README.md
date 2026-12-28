@@ -23,6 +23,8 @@ if (!(Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 
 Adapte le sélecteur `-3.13` si tu utilises Python 3.12. Le fichier [requirements-test.txt](requirements-test.txt) inclut les [dépendances de l’application](requirements.txt) et le client HTTP de test. Redéfinis `$py` à chaque nouveau terminal.
 
+**Environnement existant et changement de branche.** Arrête Uvicorn avant de mettre à jour les paquets. Avec le Python du venv, exécute `& $py -m pip install -r requirements-test.txt`, puis `& $py -m pip check`. Le backend 1.2.0 utilise `PyJWT` pour les jetons HS256. Si tu reviens sur une branche utilisant `python-jose`, réinstalle les dépendances de cette branche avant de relancer le serveur. Conserve la même `SECRET_KEY`. Les jetons déjà typés restent compatibles, ceux de la 1.1.3 nécessitent une reconnexion.
+
 ### 2. Configurer le fichier local
 
 Copie [.env.example](.env.example) comme indiqué ci-dessus puis complète les trois valeurs vides **avant le premier démarrage**. Utilise des valeurs différentes pour la base, la signature des jetons et le premier compte. Génère-les dans un gestionnaire de mots de passe et garde-les hors de Git.

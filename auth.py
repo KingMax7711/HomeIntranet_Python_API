@@ -10,7 +10,7 @@ from database import SessionLocal
 from models import PushSettings, Users
 from passlib.context import CryptContext
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from jose import JWTError, jwt
+import jwt
 from dotenv import load_dotenv
 import os
 from log import api_log
@@ -101,9 +101,9 @@ def _session_user(db: Session, token: str, expected: TokenUse) -> Users:
         headers={"WWW-Authenticate": "Bearer"} if expected == "access" else None,
     )
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require_exp": True})
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp"]})
         claims = _SessionClaims.model_validate(payload)
-    except (JWTError, ValidationError, TypeError, ValueError, OverflowError):
+    except (jwt.InvalidTokenError, ValidationError, TypeError, ValueError, OverflowError):
         raise invalid from None
 
     if claims.token_type != expected or claims.exp <= time():
