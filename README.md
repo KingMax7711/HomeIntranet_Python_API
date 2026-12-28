@@ -31,8 +31,8 @@ Copie [.env.example](.env.example) comme indiqué ci-dessus puis complète les t
 | --- | --- |
 | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB` | Instance et base cibles. En local, `127.0.0.1` et `5432` si ton installation utilise le port standard. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD` | Rôle et mot de passe PostgreSQL. [database.py](database.py) construit une URL par interpolation. Pour une nouvelle base locale, choisis un identifiant simple et un mot de passe aléatoire long composé de lettres, chiffres, `_` et `-` pour éviter les caractères réservés des URL et de la configuration Alembic. |
-| `SECRET_KEY` | Secret stable propre à cette installation pour signer les jetons. Utilise par exemple 32 octets aléatoires encodés en hexadécimal. |
-| `DEFAULT_ADMIN_PASSWORD` | Mot de passe initial unique du premier compte administrateur. Ne jamais le laisser vide. |
+| `SECRET_KEY` | Obligatoire à chaque démarrage. Conserve la valeur exacte déjà utilisée pour signer les jetons. Utilise par exemple 32 octets aléatoires encodés en hexadécimal. |
+| `DEFAULT_ADMIN_PASSWORD` | Obligatoire uniquement si la table `users` est vide. Aucune valeur de secours. Les mots de passe existants restent inchangés. |
 | `APP_RELEASE_STATUS`, `APP_VERSION` | `dev` pour le développement local. Pour une livraison, utiliser `prod` et le numéro exact des notes publiées. |
 | `API_ROOT_PATH` | Vide en accès direct. Le déploiement derrière le reverse proxy NestBoard utilise `/api`. |
 | `FRONTEND_ORIGINS` | Origines exactes autorisées, séparées par des virgules, sans chemin ni barre finale. Inclure le protocole et le port. |
@@ -44,16 +44,19 @@ Copie [.env.example](.env.example) comme indiqué ci-dessus puis complète les t
 Les variables déjà définies dans le terminal peuvent prendre le dessus sur `.env`. Contrôle les valeurs effectives avec cette commande qui n’imprime aucun secret.
 
 ```powershell
-& $py -c "from database import engine; import os; u=engine.url; print(u.host, u.port, u.database, os.getenv('APP_RELEASE_STATUS')); assert all(os.getenv(k,'').strip() for k in ('POSTGRES_PASSWORD','SECRET_KEY','DEFAULT_ADMIN_PASSWORD')), 'Configuration incomplete'"
+& $py -c "from database import engine; import os; u=engine.url; print(u.host, u.port, u.database, os.getenv('APP_RELEASE_STATUS')); assert all(os.getenv(k,'').strip() for k in ('POSTGRES_PASSWORD','SECRET_KEY')), 'Configuration incomplete'"
 ```
 
 Arrête-toi si la commande échoue ou si l’hôte, la base ou le statut ne correspondent pas au développement local attendu.
+
+Les valeurs absentes, vides ou composées uniquement d’espaces sont refusées. Pour vérifier uniquement la présence de la clé sans connexion à PostgreSQL, lance `& $py -m startup_config`. Ce contrôle ne compare pas la clé à celle de la version précédente.
 
 ### 3. Initialiser une base locale vide
 
 Exécute les commandes une par une. En cas d’erreur, examine la cause avant de poursuivre.
 
 ```powershell
+& $py -c "from dotenv import load_dotenv; load_dotenv(); from startup_config import require_setting; require_setting('DEFAULT_ADMIN_PASSWORD')"
 & $py -m alembic heads
 & $py -m alembic current
 & $py -m alembic upgrade head
